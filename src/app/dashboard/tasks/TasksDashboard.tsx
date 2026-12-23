@@ -38,9 +38,11 @@ interface ChangeOrder {
   description: string;
   estimatedCost: number;
   status: string;
+  workflowStage: string;
+  requestLetterUrl: string | null;
   rejectionReason: string | null;
   projectId: string;
-  project: { name: string; code: string };
+  project: { name: string; code: string; budget?: number };
   requester: { firstName: string; lastName: string };
   approver: { firstName: string; lastName: string } | null;
 }
@@ -90,10 +92,8 @@ export default function TasksDashboard({
   const isCE = currentUser.role === "CONSTRUCTION_ENGINEER";
   const isSE = currentUser.role === "SITE_ENGINEER";
   const isOE = currentUser.role === "OFFICE_ENGINEER";
-  const isPM = currentUser.role === "PROJECT_MANAGER";
-  const isGMorDGM = currentUser.role === "GENERAL_MANAGER" || currentUser.role === "DEPUTY_GENERAL_MANAGER";
   const canCreate = isCE; // Strict spec: Only Construction Engineer can create Work Orders
-  const canCreateCO = currentUser.role === "SYSTEM_ADMIN" || currentUser.role === "VP_OF_CONSTRUCTION" || isPM || isCE;
+  const canCreateCO = isCE; // Strict spec: Only Construction Engineer can initiate Change Orders
 
   const handleTaskProgressChange = async (taskId: string, newProgress: number) => {
     try {
@@ -157,6 +157,11 @@ export default function TasksDashboard({
   const handleCreateChangeOrder = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!coTitle || !coDesc || !coCost || !coProjectId) return;
+    const parsedCost = Number(coCost);
+    if (!Number.isFinite(parsedCost) || parsedCost <= 0) {
+      alert("Estimated cost must be a positive number greater than 0.");
+      return;
+    }
     setIsLoading(true);
 
     try {
@@ -164,9 +169,9 @@ export default function TasksDashboard({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          title: coTitle,
-          description: coDesc,
-          estimatedCost: coCost,
+          title: coTitle.trim(),
+          description: coDesc.trim(),
+          estimatedCost: parsedCost,
           projectId: coProjectId,
         }),
       });
@@ -188,30 +193,6 @@ export default function TasksDashboard({
       console.error(error);
     } finally {
       setIsLoading(false);
-    }
-  };
-
-  // Resolve Change Order (Approve/Reject)
-  const handleResolveChangeOrder = async (coId: string, status: "APPROVED" | "REJECTED", reason?: string) => {
-    try {
-      const res = await fetch(`/api/change-orders/${coId}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status, rejectionReason: reason }),
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        setChangeOrders(changeOrders.map((co) => (co.id === coId ? { ...co, status: data.changeOrder.status, rejectionReason: data.changeOrder.rejectionReason } : co)));
-        setCoRejectionModalOpen(false);
-        setRejectionReason("");
-        router.refresh();
-      } else {
-        const data = await res.json();
-        alert(data.error || "Resolution failed.");
-      }
-    } catch (error) {
-      console.error(error);
     }
   };
 
@@ -486,58 +467,43 @@ export default function TasksDashboard({
                         {co.requester.firstName} {co.requester.lastName}
                       </td>
                       <td style={{ padding: "16px 20px" }}>
-                        <span
-                          style={{
-                            padding: "4px 8px",
-                            fontSize: "11px",
-                            fontWeight: 700,
-                            borderRadius: "var(--radius-sm)",
-                            textTransform: "uppercase",
-                            backgroundColor:
-                              co.status === "APPROVED"
-                                ? "rgba(34, 197, 94, 0.1)"
-                                : co.status === "REJECTED"
-                                ? "rgba(239, 68, 68, 0.1)"
-                                : "rgba(234, 179, 8, 0.1)",
-                            color:
-                              co.status === "APPROVED"
-                                ? "#22c55e"
-                                : co.status === "REJECTED"
-                                ? "#ef4444"
-                                : "#eab308",
-                          }}
-                        >
-                          {co.status}
-                        </span>
+                        <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                          <span
+                            style={{
+                              padding: "4px 8px",
+                              fontSize: "10px",
+                              fontWeight: 700,
+                              borderRadius: "var(--radius-sm)",
+                              textTransform: "uppercase",
+                              width: "fit-content",
+                              backgroundColor:
+                                co.status === "COMPLETED"
+                                  ? "rgba(34, 197, 94, 0.12)"
+                                  : co.status === "REJECTED"
+                                  ? "rgba(239, 68, 68, 0.12)"
+                                  : "rgba(99, 102, 241, 0.12)",
+                              color:
+                                co.status === "COMPLETED"
+                                  ? "#22c55e"
+                                  : co.status === "REJECTED"
+                                  ? "#ef4444"
+                                  : "#818cf8",
+                            }}
+                          >
+                            {(co.workflowStage || "INITIATED").replace(/_/g, " ")}
+                          </span>
+                          <span style={{ fontSize: "10px", color: co.requestLetterUrl ? "var(--success)" : "var(--warning)" }}>
+                            {co.requestLetterUrl ? "📎 Letter attached" : "⚠️ No letter"}
+                          </span>
+                        </div>
                       </td>
                       <td style={{ padding: "16px 20px" }}>
-                        {co.status === "PENDING_APPROVAL" && isGMorDGM ? (
-                          <div style={{ display: "flex", gap: "8px" }}>
-                            <button
-                              className="btn btn-primary"
-                              style={{ backgroundColor: "var(--success)", padding: "6px 12px", fontSize: "12px", border: "none" }}
-                              onClick={() => handleResolveChangeOrder(co.id, "APPROVED")}
-                            >
-                              Approve
-                            </button>
-                            <button
-                              className="btn btn-secondary"
-                              style={{ borderColor: "var(--error)", color: "var(--error)", padding: "6px 12px", fontSize: "12px" }}
-                              onClick={() => {
-                                setActiveCoId(co.id);
-                                setCoRejectionModalOpen(true);
-                              }}
-                            >
-                              Reject
-                            </button>
-                          </div>
-                        ) : co.status === "PENDING_APPROVAL" ? (
-                          <span style={{ fontSize: "12px", color: "var(--text-muted)" }}>Awaiting executive approval</span>
-                        ) : (
-                          <span style={{ fontSize: "12px", color: "var(--text-muted)" }}>
-                            Resolved by {co.approver ? `${co.approver.firstName} ${co.approver.lastName.substring(0, 1)}.` : "Admin"}
-                          </span>
-                        )}
+                        <Link
+                          href={`/dashboard/projects/${co.projectId}`}
+                          style={{ fontSize: "12px", fontWeight: 700, color: "var(--accent)", textDecoration: "none" }}
+                        >
+                          Review in Project →
+                        </Link>
                       </td>
                     </tr>
                   ))
@@ -618,7 +584,8 @@ export default function TasksDashboard({
               </div>
               <div>
                 <label style={{ display: "block", fontSize: "12px", fontWeight: 600, marginBottom: "4px" }}>Estimated Extra Cost ($) *</label>
-                <input type="number" required placeholder="4500" style={{ width: "100%", padding: "10px", border: "1px solid var(--border)", borderRadius: "var(--radius-sm)" }} value={coCost} onChange={(e) => setCoCost(e.target.value)} />
+                <input type="number" min="0.01" step="0.01" required placeholder="4500" style={{ width: "100%", padding: "10px", border: "1px solid var(--border)", borderRadius: "var(--radius-sm)" }} value={coCost} onChange={(e) => setCoCost(e.target.value)} />
+                <span style={{ fontSize: "10px", color: "var(--text-muted)" }}>25% budget hard gate enforced. Attach consultant request letter in the project workspace before submitting.</span>
               </div>
               <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", marginTop: "10px" }}>
                 <button type="button" className="btn btn-secondary" onClick={() => setIsCOModalOpen(false)}>Cancel</button>
@@ -629,35 +596,6 @@ export default function TasksDashboard({
         </div>
       )}
 
-      {/* Modal 3: Change Order Rejection Reason */}
-      {coRejectionModalOpen && activeCoId && (
-        <div style={{ position: "fixed", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.6)", backdropFilter: "blur(4px)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 100, padding: "24px" }}>
-          <div className="glass-panel" style={{ width: "100%", maxWidth: "420px", padding: "32px", margin: "auto", backgroundColor: "var(--bg-surface)" }}>
-            <h4 style={{ fontSize: "16px", fontWeight: 700, marginBottom: "12px" }}>Reject Change Order</h4>
-            <p style={{ fontSize: "13px", color: "var(--text-secondary)", marginBottom: "16px" }}>Please specify the reason for rejecting this change order request.</p>
-            <textarea
-              required
-              placeholder="e.g., Cost estimate exceeds allocation thresholds..."
-              rows={3}
-              style={{ width: "100%", padding: "10px", border: "1px solid var(--border)", borderRadius: "var(--radius-sm)", fontFamily: "inherit", fontSize: "13px", marginBottom: "16px" }}
-              value={rejectionReason}
-              onChange={(e) => setRejectionReason(e.target.value)}
-            />
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px" }}>
-              <button type="button" className="btn btn-secondary" onClick={() => setCoRejectionModalOpen(false)}>Cancel</button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                style={{ backgroundColor: "var(--error)" }}
-                onClick={() => handleResolveChangeOrder(activeCoId, "REJECTED", rejectionReason)}
-                disabled={!rejectionReason}
-              >
-                Confirm Rejection
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

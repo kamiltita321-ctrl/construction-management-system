@@ -82,10 +82,14 @@ interface ChangeOrder {
   status: string;
   workflowStage: string;
   rejectionReason: string | null;
+  lastReturnReason?: string | null;
   requestLetterUrl: string | null;
   projectId: string;
+  requesterId?: string;
   requester: { firstName: string; lastName: string; role?: string };
   approver: { firstName: string; lastName: string } | null;
+  history?: Array<{ id: string; fromStage: string; toStage: string; action: string; actorName: string; actorRole: string; note: string | null; createdAt: string }>;
+  comments?: Array<{ id: string; authorName: string; authorRole: string; content: string; createdAt: string }>;
 }
 
 interface ProjectNote {
@@ -150,6 +154,11 @@ export default function ProjectWorkspace({
   const [coTitle, setCoTitle] = useState("");
   const [coDesc, setCoDesc] = useState("");
   const [coCost, setCoCost] = useState("");
+  const [coLetterFile, setCoLetterFile] = useState<File | null>(null);
+  const [coUploadingId, setCoUploadingId] = useState<string | null>(null);
+  const [expandedCoComments, setExpandedCoComments] = useState<Record<string, boolean>>({});
+  const [expandedCoHistory, setExpandedCoHistory] = useState<Record<string, boolean>>({});
+  const [newCoComments, setNewCoComments] = useState<Record<string, string>>({});
   const [taskFormError, setTaskFormError] = useState("");
   const [coFormError, setCoFormError] = useState("");
 
@@ -198,11 +207,25 @@ export default function ProjectWorkspace({
   // Work Orders: CE initiates, SE executes, CE final QC, PM approves, Consultant reviews
   const canModifyTasks = isHeadOffice || isPM || isCE;
 
-  // Change orders: Head Office & PM can approve at their pipeline stage
+  // Change orders: PM approves at PM_APPROVAL; Consultant (Head Office) accepts/rejects at CONSULTANT_REVIEW
   const canApproveCO = isHeadOffice || isPM;
 
-  // Change orders initiated by CE (or PM/Head Office)
-  const canRequestCO = isHeadOffice || isPM || isCE;
+  // Change orders initiated strictly by Construction Engineer
+  const canRequestCO = isCE;
+
+  // Live 25% Budget Hard Gate computation (non-rejected COs)
+  const coBudgetThreshold = Number((project.budget * 0.25).toFixed(2));
+  const coExistingCommitted = Number(
+    changeOrders
+      .filter((c) => c.status !== "REJECTED")
+      .reduce((sum, c) => sum + (Number(c.estimatedCost) || 0), 0)
+      .toFixed(2)
+  );
+  const coRemainingHeadroom = Number(Math.max(0, coBudgetThreshold - coExistingCommitted).toFixed(2));
+  const coDraftAmount = Number(coCost) || 0;
+  const coProjectedTotal = Number((coExistingCommitted + (coDraftAmount > 0 ? coDraftAmount : 0)).toFixed(2));
+  const coProjectedPct = project.budget > 0 ? Number(((coProjectedTotal / project.budget) * 100).toFixed(2)) : 0;
+  const coDraftExceedsGate = project.budget > 0 && coDraftAmount > 0 && coProjectedTotal > coBudgetThreshold;
 
   // Visitors & Inspections states
   interface Visitor {
@@ -438,7 +461,21 @@ export default function ProjectWorkspace({
     setCoFormError("");
     if (!coTitle.trim()) { setCoFormError("Title is required."); return; }
     if (!coDesc.trim()) { setCoFormError("Description is required."); return; }
-    if (!coCost || isNaN(parseFloat(coCost))) { setCoFormError("Valid estimated cost is required."); return; }
+    const parsedCost = Number(coCost);
+    if (!coCost || !Number.isFinite(parsedCost) || parsedCost <= 0) {
+      setCoFormError("Estimated cost must be a positive number greater than 0.");
+      return;
+    }
+    if (project.budget > 0 && coProjectedTotal > coBudgetThreshold) {
+      setCoFormError(
+        `Denied: Cumulative total ($${coProjectedTotal.toLocaleString()} = ${coProjectedPct}%) exceeds 25% of project budget ($${coBudgetThreshold.toLocaleString()} max).`
+      );
+      return;
+    }
+    if (coLetterFile && coLetterFile.size > 10 * 1024 * 1024) {
+      setCoFormError("Consultant request letter must be 10 MB or smaller.");
+      return;
+    }
     setIsLoading(true);
 
     try {
@@ -448,23 +485,43 @@ export default function ProjectWorkspace({
         body: JSON.stringify({
           title: coTitle.trim(),
           description: coDesc.trim(),
-          estimatedCost: parseFloat(coCost),
+          estimatedCost: parsedCost,
           projectId: project.id,
         }),
       });
 
       const data = await res.json();
-      if (res.ok) {
-        setChangeOrders(prev => [data.changeOrder, ...prev]);
-        setCoTitle("");
-        setCoDesc("");
-        setCoCost("");
-        setCoFormError("");
-        setIsCOModalOpen(false);
-        router.refresh();
-      } else {
+      if (!res.ok) {
         setCoFormError(data.error || "Failed to create change order.");
+        return;
       }
+
+      let createdCO = data.changeOrder;
+
+      // Upload consultant request letter if selected in the modal
+      if (coLetterFile && createdCO?.id) {
+        const fd = new FormData();
+        fd.append("file", coLetterFile);
+        const letterRes = await fetch(`/api/change-orders/${createdCO.id}/letter`, {
+          method: "POST",
+          body: fd,
+        });
+        const letterData = await letterRes.json();
+        if (letterRes.ok && letterData.changeOrder) {
+          createdCO = letterData.changeOrder;
+        } else {
+          alert(`Change Order created, but letter upload failed: ${letterData.error || "Unknown error"}`);
+        }
+      }
+
+      setChangeOrders((prev) => [createdCO, ...prev]);
+      setCoTitle("");
+      setCoDesc("");
+      setCoCost("");
+      setCoLetterFile(null);
+      setCoFormError("");
+      setIsCOModalOpen(false);
+      router.refresh();
     } catch (e) {
       console.error(e);
       setCoFormError("Network error. Please check your connection.");
@@ -473,50 +530,13 @@ export default function ProjectWorkspace({
     }
   };
 
-  const handleApproveCO = async (coId: string) => {
-    try {
-      const res = await fetch(`/api/change-orders/${coId}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: "APPROVED" }),
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        setChangeOrders(changeOrders.map((co) => (co.id === coId ? { ...co, status: data.changeOrder.status } : co)));
-        router.refresh();
-      }
-    } catch (e) {
-      console.error(e);
-    }
-  };
-
-  const handleRejectCO = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeCoId || !rejectionReason) return;
-    setIsLoading(true);
-
-    try {
-      const res = await fetch(`/api/change-orders/${activeCoId}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: "REJECTED", rejectionReason }),
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        setChangeOrders(changeOrders.map((co) => (co.id === activeCoId ? { ...co, status: data.changeOrder.status, rejectionReason: data.changeOrder.rejectionReason } : co)));
-        setCoRejectionModalOpen(false);
-        setActiveCoId(null);
-        setRejectionReason("");
-        router.refresh();
-      }
-    } catch (e) {
-      console.error(e);
-    } finally {
-      setIsLoading(false);
-    }
-  };
+  const escapeHtml = (val: string | null | undefined) =>
+    String(val ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
 
   // Notes handlers
   const handleCreateNote = async (e: React.FormEvent) => {
@@ -1181,18 +1201,42 @@ export default function ProjectWorkspace({
             {/* CHANGE ORDERS */}
             {dailySubTab === "change-orders" && (
               <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px" }}>
                   <div>
                     <h4 style={{ fontSize: "16px", fontWeight: 700 }}>Change Orders</h4>
-                    <p style={{ fontSize: "13px", color: "var(--text-secondary)", marginTop: "4px" }}>5-stage pipeline: CE → SE → CE QC → PM Approval → Consultant Review. Budget gate: 25% max.</p>
+                    <p style={{ fontSize: "13px", color: "var(--text-secondary)", marginTop: "4px" }}>
+                      5-stage pipeline: CE → SE → CE QC → PM Approval → Consultant Review. Consultant request letter required &amp; 25% budget hard gate.
+                    </p>
                   </div>
                   {canRequestCO && <button onClick={() => setIsCOModalOpen(true)} className="btn btn-primary" style={{ backgroundColor: "var(--accent)", border: "none" }}>+ New Change Order</button>}
                 </div>
 
-                 {changeOrders.length === 0 ? (
-                  <div className="glass-panel" style={{ padding: "40px", textAlign: "center", color: "var(--text-muted)" }}><div style={{ fontSize: "36px", marginBottom: "8px" }}>💸</div><p>No change orders yet.</p></div>
+                {/* Live 25% Budget Gate Summary */}
+                <div className="glass-panel" style={{ padding: "14px 18px", display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "12px", borderLeft: `4px solid ${coExistingCommitted > coBudgetThreshold ? "var(--error)" : "var(--accent)"}` }}>
+                  <div>
+                    <div style={{ fontSize: "10px", color: "var(--text-muted)", textTransform: "uppercase", fontWeight: 700 }}>Project Budget</div>
+                    <div style={{ fontSize: "15px", fontWeight: 800 }}>{formatCurrency(project.budget)}</div>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: "10px", color: "var(--text-muted)", textTransform: "uppercase", fontWeight: 700 }}>25% Max Gate</div>
+                    <div style={{ fontSize: "15px", fontWeight: 800 }}>{formatCurrency(coBudgetThreshold)}</div>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: "10px", color: "var(--text-muted)", textTransform: "uppercase", fontWeight: 700 }}>Committed COs</div>
+                    <div style={{ fontSize: "15px", fontWeight: 800, color: coExistingCommitted > coBudgetThreshold ? "var(--error)" : "var(--warning)" }}>
+                      {formatCurrency(coExistingCommitted)} ({project.budget > 0 ? ((coExistingCommitted / project.budget) * 100).toFixed(2) : "0.00"}%)
+                    </div>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: "10px", color: "var(--text-muted)", textTransform: "uppercase", fontWeight: 700 }}>Remaining Headroom</div>
+                    <div style={{ fontSize: "15px", fontWeight: 800, color: coRemainingHeadroom > 0 ? "var(--success)" : "var(--error)" }}>{formatCurrency(coRemainingHeadroom)}</div>
+                  </div>
+                </div>
+
+                {changeOrders.length === 0 ? (
+                  <div className="glass-panel" style={{ padding: "40px", textAlign: "center", color: "var(--text-muted)" }}><div style={{ fontSize: "36px", marginBottom: "8px" }}>💸</div><p>No change orders yet. Construction Engineers can initiate them.</p></div>
                 ) : (
-                  <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+                  <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
                     {changeOrders.map(co => {
                       const coStageColors: Record<string, { bg: string; color: string }> = {
                         INITIATED:         { bg: "#6366f122", color: "#6366f1" },
@@ -1203,169 +1247,403 @@ export default function ProjectWorkspace({
                         COMPLETED:         { bg: "#22c55e22", color: "#22c55e" },
                       };
                       const coStageLabels: Record<string, string> = {
-                        INITIATED: "Initiated", SE_EXECUTION: "SE Reviewing", CE_QC: "CE Final Check",
-                        PM_APPROVAL: "PM Approval", CONSULTANT_REVIEW: "Consultant", COMPLETED: "Completed",
+                        INITIATED: "Initiated (CE)", SE_EXECUTION: "SE Reviewing", CE_QC: "CE Final Check",
+                        PM_APPROVAL: "PM Approval", CONSULTANT_REVIEW: "Consultant Review", COMPLETED: "Completed",
+                      };
+                      const coActionLabels: Record<string, string> = {
+                        CREATE: "Created Change Order",
+                        ADD_COMMENT: "Comment Added",
+                        ATTACH_LETTER: "Letter Uploaded",
+                        REMOVE_LETTER: "Letter Removed",
+                        BUDGET_GATE_DENIED: "Budget Gate Denied (>25%)",
+                        submit_to_se: "Submitted to Site Engineer",
+                        se_submit_to_ce: "Submitted back to CE",
+                        se_return_to_ce: "Returned to CE",
+                        ce_approve_to_pm: "Final QC Verified → PM",
+                        ce_return_to_se: "Returned to Site Engineer",
+                        pm_approve: "Approved by PM → Consultant",
+                        pm_return: "Returned for Correction",
+                        pm_reject: "Rejected by PM",
+                        consultant_accept: "Accepted & Completed by Consultant",
+                        consultant_reject: "Rejected by Consultant → PM",
+                      };
+                      const coAwaitingLabels: Record<string, string> = {
+                        INITIATED: "Construction Engineer to attach letter & submit",
+                        SE_EXECUTION: "Site Engineer to review & submit back",
+                        CE_QC: "Construction Engineer to verify QC",
+                        PM_APPROVAL: "Project Manager to approve/reject",
+                        CONSULTANT_REVIEW: "Consultant (Leadership) to accept/reject",
+                        COMPLETED: "Change Order Completed",
                       };
                       const coSc = coStageColors[co.workflowStage] || { bg: "var(--bg-base)", color: "var(--text-secondary)" };
+                      const coPctOfBudget = project.budget > 0 ? ((co.estimatedCost / project.budget) * 100).toFixed(2) : "0.00";
+                      const isCoCreator = co.requesterId ? co.requesterId === currentUser.id : true;
+                      const canManageThisLetter =
+                        co.workflowStage !== "CONSULTANT_REVIEW" &&
+                        co.workflowStage !== "COMPLETED" &&
+                        ((isCE && isCoCreator && (co.workflowStage === "INITIATED" || co.workflowStage === "CE_QC")) ||
+                          (isPM && currentUser.id === project.manager.id && co.workflowStage === "PM_APPROVAL"));
 
-                      const doCOAction = async (action: string, extra?: Record<string, any>) => {
+                      const doCOAction = async (action: string) => {
+                        let returnReason = "";
+                        if (action.includes("return") || action.includes("reject")) {
+                          const msg = action.includes("reject") ? "rejection" : "return";
+                          const val = prompt(`Please enter a ${msg} reason (required):`);
+                          if (val === null) return;
+                          if (!val.trim()) {
+                            alert("A reason is required to return or reject this change order.");
+                            return;
+                          }
+                          returnReason = val.trim();
+                        }
                         const res = await fetch(`/api/change-orders/${co.id}`, {
                           method: "PUT",
                           headers: { "Content-Type": "application/json" },
-                          body: JSON.stringify({ action, ...extra }),
+                          body: JSON.stringify({ action, returnReason }),
                         });
                         const data = await res.json();
                         if (res.ok) {
                           setChangeOrders(changeOrders.map(c => c.id === co.id ? { ...c, ...data.changeOrder } : c));
+                          router.refresh();
                         } else {
                           alert(data.error || "Action failed.");
                         }
                       };
 
+                      const handleUploadLetter = async (file: File | null) => {
+                        if (!file) return;
+                        if (file.size > 10 * 1024 * 1024) {
+                          alert("File exceeds the 10 MB maximum size limit.");
+                          return;
+                        }
+                        setCoUploadingId(co.id);
+                        try {
+                          const fd = new FormData();
+                          fd.append("file", file);
+                          const res = await fetch(`/api/change-orders/${co.id}/letter`, {
+                            method: "POST",
+                            body: fd,
+                          });
+                          const data = await res.json();
+                          if (res.ok && data.changeOrder) {
+                            setChangeOrders(changeOrders.map(c => c.id === co.id ? { ...c, ...data.changeOrder } : c));
+                            router.refresh();
+                          } else {
+                            alert(data.error || "Failed to upload consultant request letter.");
+                          }
+                        } finally {
+                          setCoUploadingId(null);
+                        }
+                      };
+
+                      const handleRemoveLetter = async () => {
+                        if (!confirm("Remove the attached consultant request letter?")) return;
+                        setCoUploadingId(co.id);
+                        try {
+                          const res = await fetch(`/api/change-orders/${co.id}/letter`, {
+                            method: "DELETE",
+                          });
+                          const data = await res.json();
+                          if (res.ok && data.changeOrder) {
+                            setChangeOrders(changeOrders.map(c => c.id === co.id ? { ...c, ...data.changeOrder } : c));
+                            router.refresh();
+                          } else {
+                            alert(data.error || "Failed to remove letter.");
+                          }
+                        } finally {
+                          setCoUploadingId(null);
+                        }
+                      };
+
+                      const addCoComment = async () => {
+                        const content = newCoComments[co.id] || "";
+                        if (!content.trim()) return;
+                        const res = await fetch(`/api/change-orders/${co.id}/comments`, {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({ content: content.trim() }),
+                        });
+                        const data = await res.json();
+                        if (res.ok) {
+                          const updatedComments = [...(co.comments || []), data.comment];
+                          const updatedHistory = data.historyEntry ? [data.historyEntry, ...(co.history || [])] : co.history;
+                          setChangeOrders(changeOrders.map(c => c.id === co.id ? { ...c, comments: updatedComments, history: updatedHistory } : c));
+                          setNewCoComments({ ...newCoComments, [co.id]: "" });
+                        } else {
+                          alert(data.error || "Failed to add comment.");
+                        }
+                      };
+
                       const handleCOPrint = () => {
                         const win = window.open("", "_blank");
-                        if (!win) return;
-                        const stageOrder = ["INITIATED","SE_EXECUTION","CE_QC","PM_APPROVAL","CONSULTANT_REVIEW","COMPLETED"];
+                        if (!win) {
+                          alert("Pop-up blocked. Please allow pop-ups to print this Change Order.");
+                          return;
+                        }
+                        const stageOrder = ["INITIATED", "SE_EXECUTION", "CE_QC", "PM_APPROVAL", "CONSULTANT_REVIEW", "COMPLETED"];
                         const stageIdx = stageOrder.indexOf(co.workflowStage);
+                        const historyRows = (co.history || [])
+                          .slice()
+                          .reverse()
+                          .map((h) => `<tr>
+                            <td>${escapeHtml(new Date(h.createdAt).toLocaleString())}</td>
+                            <td>${escapeHtml(h.actorName)} (${escapeHtml(h.actorRole.replace(/_/g, " "))})</td>
+                            <td>${escapeHtml(coActionLabels[h.action] || h.action)}</td>
+                            <td>${escapeHtml(coStageLabels[h.fromStage] || h.fromStage)} → ${escapeHtml(coStageLabels[h.toStage] || h.toStage)}</td>
+                            <td>${escapeHtml(h.note || "—")}</td>
+                          </tr>`)
+                          .join("");
+
                         win.document.write(`<!DOCTYPE html><html><head>
-                          <title>Change Order — ${co.title}</title>
+                          <title>Change Order — ${escapeHtml(co.title)}</title>
                           <style>
-                            body{font-family:Arial,sans-serif;max-width:800px;margin:40px auto;color:#111}
-                            .hdr{display:flex;justify-content:space-between;align-items:center;border-bottom:3px solid #111;padding-bottom:16px;margin-bottom:24px}
-                            .logo{font-size:22px;font-weight:900}
-                            table{width:100%;border-collapse:collapse;margin-top:16px}
-                            td{padding:8px 12px;border:1px solid #ccc;font-size:13px}
-                            td:first-child{font-weight:600;background:#f5f5f5;width:180px}
-                            .sec{margin-top:24px}.sec-t{font-weight:700;font-size:14px;border-bottom:1px solid #ccc;padding-bottom:6px;margin-bottom:12px}
+                            body{font-family:Arial,sans-serif;max-width:860px;margin:32px auto;color:#111;padding:0 16px}
+                            .hdr{display:flex;justify-content:space-between;align-items:center;border-bottom:3px solid #111;padding-bottom:14px;margin-bottom:20px}
+                            .logo{font-size:20px;font-weight:900}
+                            table{width:100%;border-collapse:collapse;margin-top:12px}
+                            th,td{padding:7px 10px;border:1px solid #ccc;font-size:12px;text-align:left;vertical-align:top}
+                            th{background:#f0f0f0;font-weight:700}
+                            .kv td:first-child{font-weight:700;background:#f5f5f5;width:190px}
+                            .sec{margin-top:22px}
+                            .sec-t{font-weight:700;font-size:13px;border-bottom:1px solid #ccc;padding-bottom:5px;margin-bottom:10px;text-transform:uppercase;letter-spacing:0.4px}
                             .wf{display:flex;gap:6px;flex-wrap:wrap}
-                            .wf-s{padding:5px 12px;border-radius:4px;font-size:11px;font-weight:600}
-                            .sig{display:grid;grid-template-columns:repeat(3,1fr);gap:24px;margin-top:40px}
-                            .sig-b{border-top:1px solid #111;padding-top:8px;font-size:12px}
-                            @media print{body{margin:20px}}
+                            .wf-s{padding:5px 10px;border-radius:4px;font-size:11px;font-weight:700}
+                            .sig{display:grid;grid-template-columns:repeat(4,1fr);gap:18px;margin-top:42px}
+                            .sig-b{border-top:1px solid #111;padding-top:6px;font-size:11px}
+                            .ftr{margin-top:36px;padding-top:10px;border-top:1px solid #ccc;font-size:10px;color:#666;display:flex;justify-content:space-between}
+                            @media print{body{margin:10px auto}}
                           </style></head><body>
                           <div class="hdr">
                             <div class="logo">🏗️ Construction Management System</div>
-                            <div style="text-align:right;font-size:11px;color:#666">CO-${co.id.slice(-8).toUpperCase()}<br/>Printed: ${new Date().toLocaleString()}</div>
+                            <div style="text-align:right;font-size:11px;color:#555">
+                              <strong>CHANGE ORDER FORM</strong><br/>
+                              Ref: CO-${escapeHtml(co.id.slice(-8).toUpperCase())}<br/>
+                              Printed: ${escapeHtml(new Date().toLocaleString())}
+                            </div>
                           </div>
-                          <h2 style="margin:0 0 8px">${co.title}</h2>
-                          <table>
-                            <tr><td>Project</td><td>${project.name} (${project.code})</td></tr>
-                            <tr><td>Requester</td><td>${co.requester.firstName} ${co.requester.lastName}${co.requester.role ? " · " + co.requester.role.replace(/_/g," ") : ""}</td></tr>
-                            <tr><td>Estimated Cost</td><td><strong>$${co.estimatedCost.toLocaleString()}</strong></td></tr>
-                            <tr><td>Pipeline Stage</td><td>${coStageLabels[co.workflowStage] || co.workflowStage}</td></tr>
-                            <tr><td>Status</td><td>${co.status.replace(/_/g," ")}</td></tr>
-                            <tr><td>Consultant Letter</td><td>${co.requestLetterUrl ? co.requestLetterUrl : "<em>Not attached</em>"}</td></tr>
-                            ${co.rejectionReason ? `<tr><td>Rejection/Comment</td><td style="color:red">${co.rejectionReason}</td></tr>` : ""}
+                          <h2 style="margin:0 0 8px;font-size:18px">${escapeHtml(co.title)}</h2>
+                          <table class="kv">
+                            <tr><td>Project</td><td>${escapeHtml(project.name)} (${escapeHtml(project.code)})</td></tr>
+                            <tr><td>Location</td><td>${escapeHtml(project.location)}</td></tr>
+                            <tr><td>Project Baseline Budget</td><td>$${Number(project.budget).toLocaleString()} (25% Max Gate: $${coBudgetThreshold.toLocaleString()})</td></tr>
+                            <tr><td>Requested Amount</td><td><strong>$${Number(co.estimatedCost).toLocaleString()}</strong> (${escapeHtml(coPctOfBudget)}% of baseline budget)</td></tr>
+                            <tr><td>Requester</td><td>${escapeHtml(co.requester.firstName)} ${escapeHtml(co.requester.lastName)}${co.requester.role ? " · " + escapeHtml(co.requester.role.replace(/_/g, " ")) : ""}</td></tr>
+                            <tr><td>Approver</td><td>${co.approver ? escapeHtml(`${co.approver.firstName} ${co.approver.lastName}`) : "Pending"}</td></tr>
+                            <tr><td>Pipeline Stage</td><td>${escapeHtml(coStageLabels[co.workflowStage] || co.workflowStage)}</td></tr>
+                            <tr><td>Status</td><td>${escapeHtml(co.status.replace(/_/g, " "))}</td></tr>
+                            <tr><td>Consultant Request Letter</td><td>${co.requestLetterUrl ? escapeHtml(co.requestLetterUrl.split("/").pop() || co.requestLetterUrl) : "<em>Not attached</em>"}</td></tr>
+                            ${co.rejectionReason ? `<tr><td>Return / Rejection Note</td><td style="color:#b91c1c">${escapeHtml(co.rejectionReason)}</td></tr>` : ""}
                           </table>
-                          <div class="sec"><div class="sec-t">Description</div><p style="font-size:13px;line-height:1.6">${co.description}</p></div>
+                          <div class="sec"><div class="sec-t">Scope &amp; Justification</div><p style="font-size:12px;line-height:1.6;white-space:pre-wrap">${escapeHtml(co.description)}</p></div>
                           <div class="sec"><div class="sec-t">Workflow Progress</div><div class="wf">
-                            ${stageOrder.map((s,i)=>`<div class="wf-s" style="background:${i<=stageIdx?"#d1fae5":"#f0f0f0"};color:${i<=stageIdx?"#065f46":"#666"}">${i+1}. ${({"INITIATED":"Initiated","SE_EXECUTION":"SE Review","CE_QC":"CE QC","PM_APPROVAL":"PM Approval","CONSULTANT_REVIEW":"Consultant","COMPLETED":"Completed"} as Record<string,string>)[s]}</div>`).join("")}
+                            ${stageOrder.map((s, i) => `<div class="wf-s" style="background:${i <= stageIdx ? "#d1fae5" : "#f0f0f0"};color:${i <= stageIdx ? "#065f46" : "#666"}">${i + 1}. ${escapeHtml(coStageLabels[s] || s)}</div>`).join("")}
                           </div></div>
+                          <div class="sec"><div class="sec-t">Workflow Audit History</div>
+                            ${historyRows ? `<table><thead><tr><th>Date/Time</th><th>Actor</th><th>Action</th><th>Transition</th><th>Note</th></tr></thead><tbody>${historyRows}</tbody></table>` : `<p style="font-size:12px;color:#666">No workflow history recorded.</p>`}
+                          </div>
                           <div class="sig">
-                            <div class="sig-b">Construction Engineer<br/><br/>______________________<br/><small>Name &amp; Date</small></div>
-                            <div class="sig-b">Project Manager<br/><br/>______________________<br/><small>Name &amp; Date</small></div>
-                            <div class="sig-b">Consultant<br/><br/>______________________<br/><small>Name &amp; Date</small></div>
-                          </div></body></html>`);
+                            <div class="sig-b"><strong>Construction Engineer</strong><br/><br/>___________________<br/><small>Signature &amp; Date</small></div>
+                            <div class="sig-b"><strong>Site Engineer</strong><br/><br/>___________________<br/><small>Signature &amp; Date</small></div>
+                            <div class="sig-b"><strong>Project Manager</strong><br/><br/>___________________<br/><small>Signature &amp; Date</small></div>
+                            <div class="sig-b"><strong>Consultant</strong><br/><br/>___________________<br/><small>Signature &amp; Date</small></div>
+                          </div>
+                          <div class="ftr">
+                            <span>CMS Enterprise · Official Change Order Record</span>
+                            <span>${escapeHtml(project.code)} · CO-${escapeHtml(co.id.slice(-8).toUpperCase())}</span>
+                          </div>
+                          </body></html>`);
                         win.document.close();
+                        win.focus();
                         win.print();
                       };
 
                       return (
-                        <div key={co.id} className="glass-panel" style={{ padding: "18px", border: `1px solid ${coSc.color}44` }}>
+                        <div key={co.id} className="glass-panel" style={{ padding: "20px", display: "flex", flexDirection: "column", gap: "14px", border: `1px solid ${coSc.color}44` }}>
                           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "16px" }}>
                             <div style={{ flex: 1 }}>
-                              <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "6px" }}>
-                                <span style={{ padding: "2px 10px", fontSize: "10px", fontWeight: 700, borderRadius: "var(--radius-full)", backgroundColor: coSc.bg, color: coSc.color }}>
+                              <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "6px", flexWrap: "wrap" }}>
+                                <span style={{ padding: "3px 10px", fontSize: "10px", fontWeight: 800, borderRadius: "var(--radius-full)", backgroundColor: coSc.bg, color: coSc.color, textTransform: "uppercase" }}>
                                   {coStageLabels[co.workflowStage] || co.workflowStage}
                                 </span>
-                                <h5 style={{ fontWeight: 700, fontSize: "14px" }}>{co.title}</h5>
+                                {co.status === "REJECTED" && (
+                                  <span style={{ padding: "3px 10px", fontSize: "10px", fontWeight: 800, borderRadius: "var(--radius-full)", backgroundColor: "rgba(239,68,68,0.15)", color: "var(--error)", textTransform: "uppercase" }}>
+                                    REJECTED
+                                  </span>
+                                )}
+                                <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>⏳ {coAwaitingLabels[co.workflowStage] || "Awaiting action"}</span>
                               </div>
-                              <p style={{ fontSize: "12px", color: "var(--text-secondary)", marginBottom: "8px" }}>{co.description}</p>
-                              <div style={{ display: "flex", gap: "16px", fontSize: "11px", color: "var(--text-muted)", flexWrap: "wrap" }}>
-                                <span>💰 {formatCurrency(co.estimatedCost)}</span>
+                              <h5 style={{ fontWeight: 700, fontSize: "15px" }}>{co.title}</h5>
+                              <p style={{ fontSize: "12px", color: "var(--text-secondary)", marginTop: "4px", marginBottom: "8px", lineHeight: "1.4" }}>{co.description}</p>
+                              <div style={{ display: "flex", gap: "16px", fontSize: "11px", color: "var(--text-muted)", flexWrap: "wrap", alignItems: "center" }}>
+                                <span>💰 <strong>{formatCurrency(co.estimatedCost)}</strong> ({coPctOfBudget}% of budget)</span>
                                 <span>✍️ {co.requester.firstName} {co.requester.lastName}</span>
-                                {co.requestLetterUrl
-                                  ? <span style={{ color: "var(--success)" }}>📎 Letter attached</span>
-                                  : <span style={{ color: "var(--warning)" }}>⚠️ No consultant letter</span>}
+                                {co.requestLetterUrl ? (
+                                  <span style={{ color: "var(--success)", display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                                    📎 Letter attached:
+                                    <a href={co.requestLetterUrl} target="_blank" rel="noopener noreferrer" style={{ color: "var(--accent)", textDecoration: "underline" }}>Preview</a>
+                                    <a href={co.requestLetterUrl} download style={{ color: "var(--success)", textDecoration: "underline" }}>Download</a>
+                                    {canManageThisLetter && (
+                                      <button
+                                        onClick={handleRemoveLetter}
+                                        disabled={coUploadingId === co.id}
+                                        style={{ background: "none", border: "none", color: "var(--error)", cursor: "pointer", fontSize: "11px", fontWeight: 700 }}
+                                        title="Remove letter"
+                                      >
+                                        ✕
+                                      </button>
+                                    )}
+                                  </span>
+                                ) : (
+                                  <span style={{ color: "var(--warning)" }}>⚠️ Consultant request letter required</span>
+                                )}
                               </div>
-                              {co.rejectionReason && (
-                                <div style={{ fontSize: "11px", color: "var(--error)", borderLeft: "3px solid var(--error)", padding: "4px 8px", marginTop: "8px" }}>
-                                  Returned: {co.rejectionReason}
+
+                              {(co.lastReturnReason || co.rejectionReason) && (
+                                <div style={{ marginTop: "10px", padding: "10px 14px", borderRadius: "var(--radius-sm)", backgroundColor: "rgba(245,158,11,0.08)", borderLeft: "4px solid #f59e0b", color: "#f59e0b", fontSize: "12px" }}>
+                                  <strong>⚠️ Return/Rejection Reason:</strong> {co.lastReturnReason || co.rejectionReason}
                                 </div>
                               )}
-                              {/* Consultant letter upload for PM at PM_APPROVAL stage */}
-                              {isPM && co.workflowStage === "PM_APPROVAL" && !co.requestLetterUrl && (
-                                <div style={{ marginTop: "10px", padding: "10px", background: "rgba(245,158,11,0.1)", border: "1px solid var(--warning)", borderRadius: "var(--radius-sm)" }}>
-                                  <div style={{ fontSize: "11px", fontWeight: 700, color: "var(--warning)", marginBottom: "6px" }}>⚠️ Attach consultant request letter before forwarding</div>
-                                  <div style={{ display: "flex", gap: "8px" }}>
-                                    <input type="text" placeholder="Enter letter URL or file reference..." style={{ flex: 1, padding: "6px 10px", fontSize: "12px" }} id={`co-letter-${co.id}`} />
-                                    <button onClick={async () => {
-                                      const input = document.getElementById(`co-letter-${co.id}`) as HTMLInputElement;
-                                      if (!input?.value) return;
-                                      await doCOAction("attach_letter", { requestLetterUrl: input.value });
-                                    }} className="btn btn-secondary" style={{ fontSize: "11px", padding: "6px 12px" }}>📎 Attach</button>
+
+                              {/* Consultant Request Letter real file uploader */}
+                              {canManageThisLetter && (
+                                <div style={{ marginTop: "10px", padding: "10px 12px", background: co.requestLetterUrl ? "rgba(255,255,255,0.02)" : "rgba(245,158,11,0.08)", border: `1px dashed ${co.requestLetterUrl ? "var(--border)" : "var(--warning)"}`, borderRadius: "var(--radius-sm)" }}>
+                                  <div style={{ fontSize: "11px", fontWeight: 700, color: co.requestLetterUrl ? "var(--text-secondary)" : "var(--warning)", marginBottom: "6px" }}>
+                                    {co.requestLetterUrl ? "Replace consultant request letter (PDF, PNG, JPG, DOC/DOCX, max 10 MB):" : "⚠️ Upload consultant request letter to proceed (PDF, PNG, JPG, DOC/DOCX, max 10 MB):"}
                                   </div>
+                                  <input
+                                    type="file"
+                                    accept=".pdf,.png,.jpg,.jpeg,.doc,.docx"
+                                    disabled={coUploadingId === co.id}
+                                    onChange={(e) => {
+                                      const f = e.target.files?.[0] || null;
+                                      handleUploadLetter(f);
+                                      e.target.value = "";
+                                    }}
+                                    style={{ fontSize: "11px" }}
+                                  />
+                                  {coUploadingId === co.id && <span style={{ fontSize: "11px", color: "var(--accent)", marginLeft: "8px" }}>Uploading...</span>}
                                 </div>
                               )}
                             </div>
 
-                            {/* Action buttons */}
-                            <div style={{ display: "flex", flexDirection: "column", gap: "6px", minWidth: "175px" }}>
-                              <button onClick={handleCOPrint} className="btn btn-secondary" style={{ fontSize: "11px", padding: "5px 10px" }}>🖨️ Print</button>
+                            {/* Strictly role-locked action buttons */}
+                            <div style={{ display: "flex", flexDirection: "column", gap: "6px", minWidth: "180px", flexShrink: 0 }}>
+                              <button onClick={handleCOPrint} className="btn btn-secondary" style={{ fontSize: "11px", padding: "6px 12px" }}>🖨️ Print / PDF</button>
 
-                              {/* Executive fast-track: direct approve at any stage */}
-                              {isHeadOffice && co.workflowStage !== "COMPLETED" && (
-                                <button
-                                  onClick={async () => {
-                                    if (!confirm(`Direct-approve "${co.title}"? This bypasses the pipeline and marks it APPROVED immediately.`)) return;
-                                    const res = await fetch(`/api/change-orders/${co.id}`, {
-                                      method: "PUT",
-                                      headers: { "Content-Type": "application/json" },
-                                      body: JSON.stringify({ action: "executive_approve" }),
-                                    });
-                                    const data = await res.json();
-                                    if (res.ok) {
-                                      setChangeOrders(changeOrders.map(c => c.id === co.id ? { ...c, ...data.changeOrder } : c));
-                                    } else {
-                                      alert(data.error || "Failed to approve.");
-                                    }
-                                  }}
-                                  className="btn btn-primary"
-                                  style={{ fontSize: "11px", padding: "5px 10px", backgroundColor: "#22c55e", border: "none" }}
-                                >⚡ Direct Approve</button>
-                              )}
-
-                              {(isCE || isHeadOffice) && co.workflowStage === "INITIATED" && (
-                                <button onClick={() => doCOAction("submit_to_se")} className="btn btn-primary" style={{ fontSize: "11px", padding: "5px 10px", backgroundColor: "var(--accent)", border: "none" }}>
-                                  📤 Submit to SE
+                              {isCE && co.workflowStage === "INITIATED" && (
+                                <button onClick={() => doCOAction("submit_to_se")} className="btn btn-primary" style={{ fontSize: "11px", padding: "6px 12px", backgroundColor: "var(--accent)", border: "none" }}>
+                                  📤 Submit to Site Engineer
                                 </button>
                               )}
-                              {(isSE || isHeadOffice) && co.workflowStage === "SE_EXECUTION" && (
+                              {isSE && co.workflowStage === "SE_EXECUTION" && (
                                 <>
-                                  <button onClick={() => doCOAction("se_submit_to_ce")} className="btn btn-primary" style={{ fontSize: "11px", padding: "5px 10px", backgroundColor: "#3b82f6", border: "none" }}>📤 Submit to CE</button>
-                                  <button onClick={() => doCOAction("se_return_to_ce")} className="btn btn-secondary" style={{ fontSize: "11px", padding: "5px 10px" }}>↩ Return to CE</button>
+                                  <button onClick={() => doCOAction("se_submit_to_ce")} className="btn btn-primary" style={{ fontSize: "11px", padding: "6px 12px", backgroundColor: "#3b82f6", border: "none" }}>📤 Submit Back to CE</button>
+                                  <button onClick={() => doCOAction("se_return_to_ce")} className="btn btn-secondary" style={{ fontSize: "11px", padding: "6px 12px" }}>↩ Return to CE</button>
                                 </>
                               )}
-                              {(isCE || isHeadOffice) && co.workflowStage === "CE_QC" && (
+                              {isCE && co.workflowStage === "CE_QC" && (
                                 <>
-                                  <button onClick={() => doCOAction("ce_approve_to_pm")} className="btn btn-primary" style={{ fontSize: "11px", padding: "5px 10px", backgroundColor: "#22c55e", border: "none" }}>✅ Submit to PM</button>
-                                  <button onClick={() => doCOAction("ce_return_to_se")} className="btn btn-secondary" style={{ fontSize: "11px", padding: "5px 10px" }}>↩ Return to SE</button>
+                                  <button onClick={() => doCOAction("ce_approve_to_pm")} className="btn btn-primary" style={{ fontSize: "11px", padding: "6px 12px", backgroundColor: "#22c55e", border: "none" }}>✅ Verify QC &amp; Send to PM</button>
+                                  <button onClick={() => doCOAction("ce_return_to_se")} className="btn btn-secondary" style={{ fontSize: "11px", padding: "6px 12px" }}>↩ Return to SE</button>
                                 </>
                               )}
-                              {(isPM || isHeadOffice) && co.workflowStage === "PM_APPROVAL" && (
+                              {isPM && currentUser.id === project.manager.id && co.workflowStage === "PM_APPROVAL" && (
                                 <>
-                                  <button onClick={() => doCOAction("pm_approve")} className="btn btn-primary" style={{ fontSize: "11px", padding: "5px 10px", backgroundColor: "#22c55e", border: "none" }}>✅ Approve → Consultant</button>
-                                  <button onClick={() => doCOAction("pm_return")} className="btn btn-secondary" style={{ fontSize: "11px", padding: "5px 10px" }}>↩ Return to CE</button>
-                                  <button onClick={() => { const r = prompt("Rejection reason:"); if (r !== null) doCOAction("pm_reject", { rejectionReason: r }); }} className="btn btn-secondary" style={{ fontSize: "11px", padding: "5px 10px", borderColor: "var(--error)", color: "var(--error)" }}>✖ Reject</button>
+                                  <button onClick={() => doCOAction("pm_approve")} className="btn btn-primary" style={{ fontSize: "11px", padding: "6px 12px", backgroundColor: "#22c55e", border: "none" }}>✅ Approve → Consultant</button>
+                                  <button onClick={() => doCOAction("pm_return")} className="btn btn-secondary" style={{ fontSize: "11px", padding: "6px 12px" }}>↩ Return to CE</button>
+                                  <button onClick={() => doCOAction("pm_reject")} className="btn btn-secondary" style={{ fontSize: "11px", padding: "6px 12px", borderColor: "var(--error)", color: "var(--error)" }}>✖ Reject</button>
                                 </>
                               )}
-                              {(isHeadOffice || isPM) && co.workflowStage === "CONSULTANT_REVIEW" && (
+                              {isHeadOffice && co.workflowStage === "CONSULTANT_REVIEW" && co.status === "APPROVED" && (
                                 <>
-                                  <button onClick={() => doCOAction("consultant_accept")} className="btn btn-primary" style={{ fontSize: "11px", padding: "5px 10px", backgroundColor: "#14b8a6", border: "none" }}>🎉 Accept & Complete</button>
-                                  <button onClick={() => { const r = prompt("Rejection reason:"); if (r !== null) doCOAction("consultant_reject", { rejectionReason: r }); }} className="btn btn-secondary" style={{ fontSize: "11px", padding: "5px 10px", borderColor: "var(--error)", color: "var(--error)" }}>✖ Reject → PM</button>
+                                  <button onClick={() => doCOAction("consultant_accept")} className="btn btn-primary" style={{ fontSize: "11px", padding: "6px 12px", backgroundColor: "#14b8a6", border: "none" }}>🎉 Consultant Accept &amp; Close</button>
+                                  <button onClick={() => doCOAction("consultant_reject")} className="btn btn-secondary" style={{ fontSize: "11px", padding: "6px 12px", borderColor: "var(--error)", color: "var(--error)" }}>✖ Reject → PM</button>
                                 </>
                               )}
                             </div>
+                          </div>
+
+                          {/* Audit Log Accordion */}
+                          <div style={{ borderTop: "1px solid var(--border)", paddingTop: "10px" }}>
+                            <button
+                              onClick={() => setExpandedCoHistory({ ...expandedCoHistory, [co.id]: !expandedCoHistory[co.id] })}
+                              style={{ background: "none", border: "none", color: "var(--text-secondary)", fontSize: "12px", fontWeight: 700, cursor: "pointer", display: "flex", alignItems: "center", gap: "6px" }}
+                            >
+                              📜 {expandedCoHistory[co.id] ? "▼ Hide Audit Log" : `▶ View Audit Log (${co.history?.length || 0})`}
+                            </button>
+                            {expandedCoHistory[co.id] && (
+                              <div style={{ marginTop: "8px", display: "flex", flexDirection: "column", gap: "8px", padding: "10px 14px", backgroundColor: "rgba(255,255,255,0.01)", borderRadius: "var(--radius-sm)" }}>
+                                {(!co.history || co.history.length === 0) ? (
+                                  <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>No transitions logged.</span>
+                                ) : (
+                                  (co.history || []).map((h, idx) => (
+                                    <div key={h.id || idx} style={{ fontSize: "11px", borderBottom: idx < (co.history || []).length - 1 ? "1px dashed var(--border)" : "none", paddingBottom: "6px" }}>
+                                      <div style={{ display: "flex", justifyContent: "space-between", color: "var(--text-secondary)" }}>
+                                        <strong>{h.actorName} ({h.actorRole.replace(/_/g, " ")})</strong>
+                                        <span style={{ color: "var(--text-muted)" }}>{new Date(h.createdAt).toLocaleString()}</span>
+                                      </div>
+                                      <div style={{ marginTop: "2px" }}>
+                                        {h.action === "CREATE" || h.action === "ATTACH_LETTER" || h.action === "REMOVE_LETTER" || h.action === "BUDGET_GATE_DENIED" ? (
+                                          <strong style={{ color: h.action === "BUDGET_GATE_DENIED" ? "var(--error)" : "var(--accent)" }}>{coActionLabels[h.action] || h.action}</strong>
+                                        ) : h.action === "ADD_COMMENT" ? (
+                                          <span style={{ color: "var(--text-secondary)", fontWeight: 600 }}>Comment added at {coStageLabels[h.fromStage] || h.fromStage}</span>
+                                        ) : (
+                                          <>
+                                            <strong>{coActionLabels[h.action] || h.action}:</strong>{" "}
+                                            <span style={{ color: "var(--accent)" }}>{coStageLabels[h.fromStage] || h.fromStage}</span> → <span style={{ color: "var(--success)" }}>{coStageLabels[h.toStage] || h.toStage}</span>
+                                          </>
+                                        )}
+                                      </div>
+                                      {h.note && <div style={{ color: "var(--text-muted)", fontStyle: "italic", marginTop: "2px" }}>{h.note}</div>}
+                                    </div>
+                                  ))
+                                )}
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Comments Accordion */}
+                          <div style={{ borderTop: "1px solid var(--border)", paddingTop: "10px" }}>
+                            <button
+                              onClick={() => setExpandedCoComments({ ...expandedCoComments, [co.id]: !expandedCoComments[co.id] })}
+                              style={{ background: "none", border: "none", color: "var(--text-secondary)", fontSize: "12px", fontWeight: 700, cursor: "pointer", display: "flex", alignItems: "center", gap: "6px" }}
+                            >
+                              💬 {expandedCoComments[co.id] ? "▼ Hide Comments" : `▶ View Comments (${co.comments?.length || 0})`}
+                            </button>
+                            {expandedCoComments[co.id] && (
+                              <div style={{ marginTop: "8px", display: "flex", flexDirection: "column", gap: "8px" }}>
+                                <div style={{ display: "flex", flexDirection: "column", gap: "8px", padding: "10px 14px", backgroundColor: "rgba(255,255,255,0.01)", borderRadius: "var(--radius-sm)" }}>
+                                  {(!co.comments || co.comments.length === 0) ? (
+                                    <span style={{ fontSize: "12px", color: "var(--text-muted)", textAlign: "center" }}>No comments posted.</span>
+                                  ) : (
+                                    (co.comments || []).map((c, idx) => (
+                                      <div key={c.id || idx} style={{ fontSize: "12px", borderBottom: idx < (co.comments || []).length - 1 ? "1px solid var(--border)" : "none", paddingBottom: "6px" }}>
+                                        <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "2px" }}>
+                                          <strong style={{ color: "var(--accent)" }}>{c.authorName} ({c.authorRole.replace(/_/g, " ")})</strong>
+                                          <span style={{ color: "var(--text-muted)", fontSize: "10px" }}>{new Date(c.createdAt).toLocaleString()}</span>
+                                        </div>
+                                        <p style={{ color: "var(--text-secondary)", lineHeight: "1.4" }}>{c.content}</p>
+                                      </div>
+                                    ))
+                                  )}
+                                </div>
+                                <div style={{ display: "flex", gap: "8px" }}>
+                                  <input
+                                    type="text"
+                                    placeholder="Type a workflow comment/remark..."
+                                    value={newCoComments[co.id] || ""}
+                                    onChange={e => setNewCoComments({ ...newCoComments, [co.id]: e.target.value })}
+                                    style={{ flex: 1, padding: "6px 12px", fontSize: "12px" }}
+                                    onKeyDown={e => { if (e.key === "Enter") addCoComment(); }}
+                                  />
+                                  <button
+                                    onClick={addCoComment}
+                                    className="btn btn-primary"
+                                    style={{ fontSize: "11px", padding: "6px 14px", backgroundColor: "var(--accent)", border: "none" }}
+                                  >Send</button>
+                                </div>
+                              </div>
+                            )}
                           </div>
                         </div>
                       );
@@ -1710,10 +1988,10 @@ export default function ProjectWorkspace({
       {/* Change Order Creation Modal */}
       {isCOModalOpen && (
         <div style={{ position: "fixed", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.6)", backdropFilter: "blur(4px)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: "24px" }}>
-          <div className="glass-panel" style={{ width: "100%", maxWidth: "480px", padding: "32px", margin: "auto", backgroundColor: "var(--bg-surface)", color: "var(--text-primary)" }}>
+          <div className="glass-panel" style={{ width: "100%", maxWidth: "520px", padding: "32px", margin: "auto", backgroundColor: "var(--bg-surface)", color: "var(--text-primary)" }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "20px" }}>
               <h4 style={{ fontSize: "18px", fontWeight: 700 }}>Request Change Order</h4>
-              <button style={{ background: "none", border: "none", fontSize: "20px", cursor: "pointer", color: "var(--text-secondary)" }} onClick={() => { setIsCOModalOpen(false); setCoFormError(""); }}>&times;</button>
+              <button style={{ background: "none", border: "none", fontSize: "20px", cursor: "pointer", color: "var(--text-secondary)" }} onClick={() => { setIsCOModalOpen(false); setCoFormError(""); setCoLetterFile(null); }}>&times;</button>
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
               <div>
@@ -1722,11 +2000,28 @@ export default function ProjectWorkspace({
               </div>
               <div>
                 <label style={{ display: "block", fontSize: "12px", fontWeight: 600, marginBottom: "4px" }}>Description *</label>
-                <textarea placeholder="Detailed reason for deviation..." rows={4} style={{ width: "100%", padding: "8px", fontFamily: "inherit" }} value={coDesc} onChange={(e) => setCoDesc(e.target.value)} />
+                <textarea placeholder="Detailed reason for deviation..." rows={3} style={{ width: "100%", padding: "8px", fontFamily: "inherit" }} value={coDesc} onChange={(e) => setCoDesc(e.target.value)} />
               </div>
               <div>
                 <label style={{ display: "block", fontSize: "12px", fontWeight: 600, marginBottom: "4px" }}>Estimated Cost ($) *</label>
-                <input type="number" placeholder="4500" style={{ width: "100%", padding: "8px" }} value={coCost} onChange={(e) => setCoCost(e.target.value)} />
+                <input type="number" min="0.01" step="0.01" placeholder="4500" style={{ width: "100%", padding: "8px" }} value={coCost} onChange={(e) => setCoCost(e.target.value)} />
+                {project.budget > 0 && (
+                  <div style={{ marginTop: "6px", fontSize: "11px", color: coDraftExceedsGate ? "var(--error)" : "var(--text-muted)", fontWeight: coDraftExceedsGate ? 700 : 400 }}>
+                    {coDraftExceedsGate
+                      ? `⛔ Exceeds 25% budget gate: $${coProjectedTotal.toLocaleString()} (${coProjectedPct}%) > $${coBudgetThreshold.toLocaleString()} max`
+                      : `25% Budget Gate: ${coProjectedPct}% used ($${coProjectedTotal.toLocaleString()} / $${coBudgetThreshold.toLocaleString()} max · Remaining: $${coRemainingHeadroom.toLocaleString()})`}
+                  </div>
+                )}
+              </div>
+              <div>
+                <label style={{ display: "block", fontSize: "12px", fontWeight: 600, marginBottom: "4px" }}>Consultant Request Letter (PDF, PNG, JPG, DOC/DOCX, max 10 MB)</label>
+                <input
+                  type="file"
+                  accept=".pdf,.png,.jpg,.jpeg,.doc,.docx"
+                  onChange={(e) => setCoLetterFile(e.target.files?.[0] || null)}
+                  style={{ width: "100%", fontSize: "12px" }}
+                />
+                <span style={{ fontSize: "10px", color: "var(--text-muted)" }}>Required before the Change Order can be submitted to Site Engineer.</span>
               </div>
               {coFormError && (
                 <div style={{ padding: "10px 14px", borderRadius: "var(--radius-sm)", backgroundColor: "rgba(239,68,68,0.1)", border: "1px solid var(--error)", color: "var(--error)", fontSize: "13px", fontWeight: 600 }}>
@@ -1734,40 +2029,16 @@ export default function ProjectWorkspace({
                 </div>
               )}
               <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", marginTop: "10px" }}>
-                <button type="button" className="btn btn-secondary" onClick={() => { setIsCOModalOpen(false); setCoFormError(""); }}>Cancel</button>
+                <button type="button" className="btn btn-secondary" onClick={() => { setIsCOModalOpen(false); setCoFormError(""); setCoLetterFile(null); }}>Cancel</button>
                 <button
                   type="button"
                   className="btn btn-primary"
                   style={{ backgroundColor: "var(--accent)", border: "none" }}
-                  disabled={isLoading}
+                  disabled={isLoading || coDraftExceedsGate}
                   onClick={handleCreateChangeOrder}
                 >{isLoading ? "Submitting..." : "Submit Request"}</button>
               </div>
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* Change Order Rejection Modal */}
-      {coRejectionModalOpen && activeCoId && (
-        <div style={{ position: "fixed", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.6)", backdropFilter: "blur(4px)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 100, padding: "24px" }}>
-          <div className="glass-panel" style={{ width: "100%", maxWidth: "420px", padding: "32px", margin: "auto", backgroundColor: "var(--bg-surface)", color: "var(--text-primary)" }}>
-            <h4 style={{ fontSize: "16px", fontWeight: 700, marginBottom: "12px" }}>Reject Change Order</h4>
-            <p style={{ fontSize: "13px", color: "var(--text-secondary)", marginBottom: "16px" }}>Please specify the reason for rejecting this change order request.</p>
-            <form onSubmit={handleRejectCO}>
-              <textarea
-                required
-                placeholder="Cost estimate exceeds allocation thresholds..."
-                rows={3}
-                style={{ width: "100%", padding: "8px", fontFamily: "inherit", fontSize: "13px", marginBottom: "16px" }}
-                value={rejectionReason}
-                onChange={(e) => setRejectionReason(e.target.value)}
-              />
-              <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px" }}>
-                <button type="button" className="btn btn-secondary" onClick={() => setCoRejectionModalOpen(false)}>Cancel</button>
-                <button type="submit" className="btn btn-primary" style={{ backgroundColor: "var(--error)", border: "none" }}>Reject Request</button>
-              </div>
-            </form>
           </div>
         </div>
       )}

@@ -2,86 +2,83 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { verifyApiAuth } from "@/lib/auth-server";
 import { Role, OrderStatus } from "@prisma/client";
+import { evaluateBudgetGate, isValidInternalUploadUrl } from "@/lib/change-order-utils";
 
-// GET /api/change-orders - List change orders (role-scoped)
+// GET /api/change-orders - List change orders (role-scoped) with pending stage counters
 export async function GET() {
   try {
     const auth = await verifyApiAuth();
     if (!auth.authorized) return auth.response;
 
     const { role, userId } = auth.session;
-    let changeOrders;
-
     const isFieldEngineer =
       role === Role.CONSTRUCTION_ENGINEER ||
       role === Role.OFFICE_ENGINEER ||
       role === Role.SITE_ENGINEER;
 
+    let whereClause: Record<string, unknown> = {};
     if (isFieldEngineer) {
-      changeOrders = await prisma.changeOrder.findMany({
-        where: {
-          OR: [
-            { project: { engineers: { some: { id: userId } } } },
-            { requesterId: userId },
-          ],
-        },
-        include: {
-          project: { select: { name: true, code: true, budget: true } },
-          requester: { select: { firstName: true, lastName: true, role: true } },
-          approver: { select: { firstName: true, lastName: true } },
-        },
-        orderBy: { createdAt: "desc" },
-      });
+      whereClause = {
+        OR: [
+          { project: { engineers: { some: { id: userId } } } },
+          { requesterId: userId },
+        ],
+      };
     } else if (role === Role.PROJECT_MANAGER) {
-      changeOrders = await prisma.changeOrder.findMany({
-        where: {
-          OR: [{ requesterId: userId }, { project: { managerId: userId } }],
-        },
-        include: {
-          project: { select: { name: true, code: true, budget: true } },
-          requester: { select: { firstName: true, lastName: true, role: true } },
-          approver: { select: { firstName: true, lastName: true } },
-        },
-        orderBy: { createdAt: "desc" },
-      });
-    } else {
-      changeOrders = await prisma.changeOrder.findMany({
-        include: {
-          project: { select: { name: true, code: true, budget: true } },
-          requester: { select: { firstName: true, lastName: true, role: true } },
-          approver: { select: { firstName: true, lastName: true } },
-        },
-        orderBy: { createdAt: "desc" },
-      });
+      whereClause = {
+        OR: [{ requesterId: userId }, { project: { managerId: userId } }],
+      };
     }
 
-    return NextResponse.json({ changeOrders });
+    const changeOrders = await prisma.changeOrder.findMany({
+      where: whereClause,
+      include: {
+        project: { select: { name: true, code: true, budget: true } },
+        requester: { select: { firstName: true, lastName: true, role: true } },
+        approver: { select: { firstName: true, lastName: true } },
+        history: { orderBy: { createdAt: "desc" } },
+        comments: { orderBy: { createdAt: "asc" } },
+      },
+      orderBy: { createdAt: "desc" },
+    });
+
+    const pendingCounts: Record<string, number> = {
+      INITIATED: 0,
+      SE_EXECUTION: 0,
+      CE_QC: 0,
+      PM_APPROVAL: 0,
+      CONSULTANT_REVIEW: 0,
+      COMPLETED: 0,
+      REJECTED: 0,
+    };
+
+    for (const co of changeOrders) {
+      if (co.status === OrderStatus.REJECTED) {
+        pendingCounts.REJECTED += 1;
+      } else if (pendingCounts[co.workflowStage] !== undefined) {
+        pendingCounts[co.workflowStage] += 1;
+      }
+    }
+
+    return NextResponse.json({ changeOrders, pendingCounts });
   } catch (error: any) {
     console.error("GET /api/change-orders error:", error);
     return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }
 }
 
-// POST /api/change-orders - Create Change Order (CE initiates per workflow spec)
+// POST /api/change-orders - Create Change Order (Construction Engineer ONLY per workflow spec)
 export async function POST(req: NextRequest) {
   try {
     const auth = await verifyApiAuth();
     if (!auth.authorized) return auth.response;
 
-    const { role, userId } = auth.session;
+    const { role, userId, firstName, lastName } = auth.session;
 
-    // Per spec: Construction Engineer initiates. PM and Head Office may also create.
-    const canCreate =
-      role === Role.CONSTRUCTION_ENGINEER ||
-      role === Role.SYSTEM_ADMIN ||
-      role === Role.GENERAL_MANAGER ||
-      role === Role.DEPUTY_GENERAL_MANAGER ||
-      role === Role.VP_OF_CONSTRUCTION ||
-      role === Role.PROJECT_MANAGER;
-
-    if (!canCreate) {
+    // Strict spec enforcement: ONLY the Construction Engineer can initiate Change Orders
+    if (role !== Role.CONSTRUCTION_ENGINEER) {
       return NextResponse.json(
-        { error: "Only Construction Engineers can initiate Change Orders." },
+        { error: "Only the Construction Engineer can initiate Change Orders." },
         { status: 403 }
       );
     }
@@ -89,81 +86,125 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const { title, description, estimatedCost, projectId, requestLetterUrl } = body;
 
-    if (!title || !description || estimatedCost === undefined || !projectId) {
+    if (
+      !title ||
+      !String(title).trim() ||
+      !description ||
+      !String(description).trim() ||
+      estimatedCost === undefined ||
+      estimatedCost === null ||
+      estimatedCost === "" ||
+      !projectId
+    ) {
       return NextResponse.json(
         { error: "Missing required fields: title, description, estimatedCost, projectId" },
         { status: 400 }
       );
     }
 
+    const cost = Number(estimatedCost);
+    if (!Number.isFinite(cost) || cost <= 0) {
+      return NextResponse.json(
+        { error: "Estimated cost must be a positive number greater than 0." },
+        { status: 400 }
+      );
+    }
+
+    if (requestLetterUrl && !isValidInternalUploadUrl(String(requestLetterUrl))) {
+      return NextResponse.json(
+        { error: "Invalid consultant request letter path. Please upload a file using the uploader." },
+        { status: 400 }
+      );
+    }
+
     const project = await prisma.project.findUnique({
       where: { id: projectId },
-      include: { engineers: { select: { id: true } } },
+      select: { id: true, budget: true },
     });
 
     if (!project) {
       return NextResponse.json({ error: "Project not found" }, { status: 404 });
     }
 
-    // PM must manage the project
-    if (role === Role.PROJECT_MANAGER && project.managerId !== userId) {
-      return NextResponse.json(
-        { error: "Access denied. You do not manage this project." },
-        { status: 403 }
-      );
-    }
+    const actorName = `${firstName} ${lastName}`;
 
-    // Note: CE can create COs on any project — the project workspace already
-    // scopes which projects they can access.
-
-    // ── 25% BUDGET HARD GATE ──
-    const cost = parseFloat(estimatedCost) || 0;
-    if (project.budget > 0) {
-      const existingCOs = await prisma.changeOrder.aggregate({
+    // Atomic 25% budget gate check + creation + audit log entry
+    const result = await prisma.$transaction(async (tx) => {
+      const existingCOs = await tx.changeOrder.aggregate({
         where: {
           projectId,
-          status: { in: [OrderStatus.APPROVED, OrderStatus.PENDING_APPROVAL] },
+          status: { in: [OrderStatus.DRAFT, OrderStatus.PENDING_APPROVAL, OrderStatus.APPROVED, OrderStatus.IN_PROGRESS, OrderStatus.COMPLETED] },
         },
         _sum: { estimatedCost: true },
       });
-      const existingTotal = existingCOs._sum.estimatedCost || 0;
-      const newTotal = existingTotal + cost;
-      const threshold = project.budget * 0.25;
 
-      if (newTotal > threshold) {
-        return NextResponse.json(
-          {
-            error: `Change Order denied. Total change amount ($${newTotal.toLocaleString()}) exceeds 25% of the baseline project budget ($${threshold.toLocaleString()}). Seek executive authorization.`,
-            code: "BUDGET_GATE_EXCEEDED",
-            threshold,
-            existing: existingTotal,
-            requested: cost,
-            total: newTotal,
-          },
-          { status: 422 }
-        );
+      const gate = evaluateBudgetGate(
+        project.budget,
+        existingCOs._sum.estimatedCost || 0,
+        cost
+      );
+
+      if (!gate.allowed) {
+        return { denied: true as const, gate };
       }
-    }
 
-    const changeOrder = await prisma.changeOrder.create({
-      data: {
-        title,
-        description,
-        estimatedCost: cost,
-        // Starts as DRAFT in the pipeline — not yet PENDING_APPROVAL
-        status: OrderStatus.DRAFT,
-        workflowStage: "INITIATED",
-        projectId,
-        requesterId: userId,
-        requestLetterUrl: requestLetterUrl || null,
-      },
-      include: {
-        requester: { select: { firstName: true, lastName: true, role: true } },
-        approver: { select: { firstName: true, lastName: true } },
-      },
+      const created = await tx.changeOrder.create({
+        data: {
+          title: String(title).trim(),
+          description: String(description).trim(),
+          estimatedCost: cost,
+          status: OrderStatus.DRAFT,
+          workflowStage: "INITIATED",
+          projectId,
+          requesterId: userId,
+          requestLetterUrl: requestLetterUrl ? String(requestLetterUrl) : null,
+        },
+      });
+
+      await tx.changeOrderHistory.create({
+        data: {
+          changeOrderId: created.id,
+          fromStage: "INITIATED",
+          toStage: "INITIATED",
+          action: "CREATE",
+          actorId: userId,
+          actorName,
+          actorRole: role,
+          note: `Change Order created ($${cost.toLocaleString()} — ${gate.requestedPct}% of budget; cumulative ${gate.projectedPct}% / 25% max).`,
+        },
+      });
+
+      const full = await tx.changeOrder.findUnique({
+        where: { id: created.id },
+        include: {
+          project: { select: { name: true, code: true, budget: true } },
+          requester: { select: { firstName: true, lastName: true, role: true } },
+          approver: { select: { firstName: true, lastName: true } },
+          history: { orderBy: { createdAt: "desc" } },
+          comments: { orderBy: { createdAt: "asc" } },
+        },
+      });
+
+      return { denied: false as const, changeOrder: full! };
     });
 
-    return NextResponse.json({ changeOrder }, { status: 201 });
+    if (result.denied) {
+      return NextResponse.json(
+        {
+          error: result.gate.error,
+          code: "BUDGET_GATE_EXCEEDED",
+          threshold: result.gate.threshold,
+          existing: result.gate.existingTotal,
+          requested: result.gate.requestedAmount,
+          total: result.gate.projectedTotal,
+          requestedPct: result.gate.requestedPct,
+          projectedPct: result.gate.projectedPct,
+        },
+        { status: 422 }
+      );
+    }
+
+    return NextResponse.json({ changeOrder: result.changeOrder }, { status: 201 });
   } catch (error: any) {
     console.error("POST /api/change-orders error:", error);
     return NextResponse.json({ error: "Internal server error" }, { status: 500 });

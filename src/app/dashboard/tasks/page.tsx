@@ -61,7 +61,7 @@ export default async function TasksPage() {
         ],
       },
       include: {
-        project: { select: { name: true, code: true } },
+        project: { select: { name: true, code: true, budget: true } },
         requester: { select: { firstName: true, lastName: true } },
         approver: { select: { firstName: true, lastName: true } },
       },
@@ -76,7 +76,7 @@ export default async function TasksPage() {
         ],
       },
       include: {
-        project: { select: { name: true, code: true } },
+        project: { select: { name: true, code: true, budget: true } },
         requester: { select: { firstName: true, lastName: true } },
         approver: { select: { firstName: true, lastName: true } },
       },
@@ -85,7 +85,7 @@ export default async function TasksPage() {
   } else {
     changeOrders = await prisma.changeOrder.findMany({
       include: {
-        project: { select: { name: true, code: true } },
+        project: { select: { name: true, code: true, budget: true } },
         requester: { select: { firstName: true, lastName: true } },
         approver: { select: { firstName: true, lastName: true } },
       },
@@ -139,6 +139,8 @@ export default async function TasksPage() {
     description: co.description,
     estimatedCost: co.estimatedCost,
     status: co.status,
+    workflowStage: co.workflowStage,
+    requestLetterUrl: co.requestLetterUrl,
     rejectionReason: co.rejectionReason,
     projectId: co.projectId,
     project: co.project,

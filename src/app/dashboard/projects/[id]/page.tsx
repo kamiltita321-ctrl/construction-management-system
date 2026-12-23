@@ -38,8 +38,10 @@ export default async function ProjectDetailPage({
       },
       changeOrders: {
         include: {
-          requester: { select: { firstName: true, lastName: true } },
-          approver: { select: { firstName: true, lastName: true } }
+          requester: { select: { firstName: true, lastName: true, role: true } },
+          approver: { select: { firstName: true, lastName: true } },
+          history: { orderBy: { createdAt: "desc" } },
+          comments: { orderBy: { createdAt: "asc" } },
         },
         orderBy: { createdAt: "desc" }
       },
@@ -192,10 +194,29 @@ export default async function ProjectDetailPage({
     status: co.status,
     workflowStage: (co as any).workflowStage || "INITIATED",
     rejectionReason: co.rejectionReason,
+    lastReturnReason: co.lastReturnReason || null,
     requestLetterUrl: (co as any).requestLetterUrl || null,
     projectId: co.projectId,
+    requesterId: co.requesterId,
     requester: co.requester,
     approver: co.approver,
+    history: (co.history || []).map((h: any) => ({
+      id: h.id,
+      fromStage: h.fromStage,
+      toStage: h.toStage,
+      action: h.action,
+      actorName: h.actorName,
+      actorRole: h.actorRole,
+      note: h.note,
+      createdAt: h.createdAt.toISOString(),
+    })),
+    comments: (co.comments || []).map((c: any) => ({
+      id: c.id,
+      authorName: c.authorName,
+      authorRole: c.authorRole,
+      content: c.content,
+      createdAt: c.createdAt.toISOString(),
+    })),
   }));
 
   const serializedReports = reports.map((r: any) => ({

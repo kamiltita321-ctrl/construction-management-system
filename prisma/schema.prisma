@@ -162,6 +162,10 @@ model ChangeOrder {
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+
+  history          ChangeOrderHistory[]
+  comments         ChangeOrderComment[]
+  lastReturnReason String?              @db.Text
 }
 
 model Material {
@@ -446,5 +450,30 @@ model Notification {
   link      String?
   isRead    Boolean  @default(false)
   createdAt DateTime @default(now())
+}
+
+model ChangeOrderHistory {
+  id            String      @id @default(uuid())
+  changeOrderId String
+  changeOrder   ChangeOrder @relation(fields: [changeOrderId], references: [id], onDelete: Cascade)
+  fromStage     String
+  toStage       String
+  action        String
+  actorId       String
+  actorName     String
+  actorRole     String
+  note          String?     @db.Text
+  createdAt     DateTime    @default(now())
+}
+
+model ChangeOrderComment {
+  id            String      @id @default(uuid())
+  changeOrderId String
+  changeOrder   ChangeOrder @relation(fields: [changeOrderId], references: [id], onDelete: Cascade)
+  authorId      String
+  authorName    String
+  authorRole    String
+  content       String      @db.Text
+  createdAt     DateTime    @default(now())
 }
 
