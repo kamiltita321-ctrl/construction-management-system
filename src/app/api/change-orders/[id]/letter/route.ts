@@ -107,7 +107,7 @@ export async function POST(
 
     const actorName = `${firstName} ${lastName}`;
 
-    const fresh = await prisma.$transaction(async (tx) => {
+    await prisma.$transaction(async (tx) => {
       await tx.changeOrder.update({
         where: { id },
         data: { requestLetterUrl: fileUrl },
@@ -125,17 +125,17 @@ export async function POST(
           note: `Uploaded consultant request letter: ${safeBase}`,
         },
       });
+    });
 
-      return tx.changeOrder.findUnique({
-        where: { id },
-        include: {
-          project: { select: { name: true, code: true, budget: true } },
-          requester: { select: { firstName: true, lastName: true, role: true } },
-          approver: { select: { firstName: true, lastName: true } },
-          history: { orderBy: { createdAt: "desc" } },
-          comments: { orderBy: { createdAt: "asc" } },
-        },
-      });
+    const fresh = await prisma.changeOrder.findUnique({
+      where: { id },
+      include: {
+        project: { select: { name: true, code: true, budget: true } },
+        requester: { select: { firstName: true, lastName: true, role: true } },
+        approver: { select: { firstName: true, lastName: true } },
+        history: { orderBy: { createdAt: "desc" } },
+        comments: { orderBy: { createdAt: "asc" } },
+      },
     });
 
     return NextResponse.json({ changeOrder: fresh, fileUrl }, { status: 201 });
@@ -183,7 +183,7 @@ export async function DELETE(
 
     const actorName = `${firstName} ${lastName}`;
 
-    const fresh = await prisma.$transaction(async (tx) => {
+    await prisma.$transaction(async (tx) => {
       await tx.changeOrder.update({
         where: { id },
         data: { requestLetterUrl: null },
@@ -201,17 +201,17 @@ export async function DELETE(
           note: "Removed consultant request letter.",
         },
       });
+    });
 
-      return tx.changeOrder.findUnique({
-        where: { id },
-        include: {
-          project: { select: { name: true, code: true, budget: true } },
-          requester: { select: { firstName: true, lastName: true, role: true } },
-          approver: { select: { firstName: true, lastName: true } },
-          history: { orderBy: { createdAt: "desc" } },
-          comments: { orderBy: { createdAt: "asc" } },
-        },
-      });
+    const fresh = await prisma.changeOrder.findUnique({
+      where: { id },
+      include: {
+        project: { select: { name: true, code: true, budget: true } },
+        requester: { select: { firstName: true, lastName: true, role: true } },
+        approver: { select: { firstName: true, lastName: true } },
+        history: { orderBy: { createdAt: "desc" } },
+        comments: { orderBy: { createdAt: "asc" } },
+      },
     });
 
     return NextResponse.json({ changeOrder: fresh });

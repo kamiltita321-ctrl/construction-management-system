@@ -554,8 +554,8 @@ export async function PUT(
         return NextResponse.json({ error: "Unknown workflow action." }, { status: 400 });
     }
 
-    // ── Commit atomically with audit history & notifications (optimistic stage guard) ──
-    const freshTask = await prisma.$transaction(async (tx) => {
+    // ── Commit atomically with audit history & notifications (optimistic stage guard, no `include` inside TiDB tx) ──
+    await prisma.$transaction(async (tx) => {
       const result = await tx.task.updateMany({
         where: { id, workflowStage: stage, status: task.status },
         data: {
@@ -589,16 +589,16 @@ export async function PUT(
           data: notificationsToCreate,
         });
       }
+    });
 
-      return tx.task.findUnique({
-        where: { id },
-        include: {
-          assignee: { select: { firstName: true, lastName: true, role: true } },
-          creator: { select: { firstName: true, lastName: true, role: true } },
-          history: { orderBy: { createdAt: "desc" } },
-          comments: { orderBy: { createdAt: "asc" } },
-        },
-      });
+    const freshTask = await prisma.task.findUnique({
+      where: { id },
+      include: {
+        assignee: { select: { firstName: true, lastName: true, role: true } },
+        creator: { select: { firstName: true, lastName: true, role: true } },
+        history: { orderBy: { createdAt: "desc" } },
+        comments: { orderBy: { createdAt: "asc" } },
+      },
     });
 
     return NextResponse.json({ task: freshTask });

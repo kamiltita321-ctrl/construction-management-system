@@ -668,18 +668,7 @@ export async function PUT(
         await tx.notification.createMany({ data: notificationsToCreate });
       }
 
-      const fresh = await tx.changeOrder.findUnique({
-        where: { id },
-        include: {
-          project: { select: { name: true, code: true, budget: true } },
-          requester: { select: { firstName: true, lastName: true, role: true } },
-          approver: { select: { firstName: true, lastName: true } },
-          history: { orderBy: { createdAt: "desc" } },
-          comments: { orderBy: { createdAt: "asc" } },
-        },
-      });
-
-      return { denied: false as const, conflict: false as const, changeOrder: fresh! };
+      return { denied: false as const, conflict: false as const };
     });
 
     if ("denied" in txResult && txResult.denied) {
@@ -703,7 +692,18 @@ export async function PUT(
       );
     }
 
-    return NextResponse.json({ changeOrder: txResult.changeOrder });
+    const freshChangeOrder = await prisma.changeOrder.findUnique({
+      where: { id },
+      include: {
+        project: { select: { name: true, code: true, budget: true } },
+        requester: { select: { firstName: true, lastName: true, role: true } },
+        approver: { select: { firstName: true, lastName: true } },
+        history: { orderBy: { createdAt: "desc" } },
+        comments: { orderBy: { createdAt: "asc" } },
+      },
+    });
+
+    return NextResponse.json({ changeOrder: freshChangeOrder });
   } catch (error: any) {
     console.error("PUT /api/change-orders/[id] error:", error);
     return NextResponse.json({ error: "Internal server error" }, { status: 500 });

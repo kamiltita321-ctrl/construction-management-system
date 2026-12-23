@@ -128,7 +128,7 @@ export async function POST(req: NextRequest) {
 
     const actorName = `${firstName} ${lastName}`;
 
-    // Atomic 25% budget gate check + creation + audit log entry
+    // Atomic 25% budget gate check + creation + audit log entry (no `include` inside TiDB tx)
     const result = await prisma.$transaction(async (tx) => {
       const existingCOs = await tx.changeOrder.aggregate({
         where: {
@@ -159,6 +159,7 @@ export async function POST(req: NextRequest) {
           requesterId: userId,
           requestLetterUrl: requestLetterUrl ? String(requestLetterUrl) : null,
         },
+        select: { id: true },
       });
 
       await tx.changeOrderHistory.create({
@@ -174,18 +175,7 @@ export async function POST(req: NextRequest) {
         },
       });
 
-      const full = await tx.changeOrder.findUnique({
-        where: { id: created.id },
-        include: {
-          project: { select: { name: true, code: true, budget: true } },
-          requester: { select: { firstName: true, lastName: true, role: true } },
-          approver: { select: { firstName: true, lastName: true } },
-          history: { orderBy: { createdAt: "desc" } },
-          comments: { orderBy: { createdAt: "asc" } },
-        },
-      });
-
-      return { denied: false as const, changeOrder: full! };
+      return { denied: false as const, id: created.id };
     });
 
     if (result.denied) {
@@ -204,7 +194,18 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    return NextResponse.json({ changeOrder: result.changeOrder }, { status: 201 });
+    const changeOrder = await prisma.changeOrder.findUnique({
+      where: { id: result.id },
+      include: {
+        project: { select: { name: true, code: true, budget: true } },
+        requester: { select: { firstName: true, lastName: true, role: true } },
+        approver: { select: { firstName: true, lastName: true } },
+        history: { orderBy: { createdAt: "desc" } },
+        comments: { orderBy: { createdAt: "asc" } },
+      },
+    });
+
+    return NextResponse.json({ changeOrder }, { status: 201 });
   } catch (error: any) {
     console.error("POST /api/change-orders error:", error);
     return NextResponse.json({ error: "Internal server error" }, { status: 500 });

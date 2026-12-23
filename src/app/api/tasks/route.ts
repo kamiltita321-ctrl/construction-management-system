@@ -135,8 +135,8 @@ export async function POST(req: NextRequest) {
 
     const actorName = `${firstName} ${lastName}`;
 
-    // Atomic creation + initial immutable audit log entry
-    const task = await prisma.$transaction(async (tx) => {
+    // Atomic creation + initial immutable audit log entry (no `include` inside TiDB tx)
+    const createdId = await prisma.$transaction(async (tx) => {
       const created = await tx.task.create({
         data: {
           title: String(title).trim(),
@@ -150,12 +150,7 @@ export async function POST(req: NextRequest) {
           progress: 0,
           workflowStage: "INITIATED",
         },
-        include: {
-          assignee: { select: { firstName: true, lastName: true, role: true } },
-          creator: { select: { firstName: true, lastName: true, role: true } },
-          history: { orderBy: { createdAt: "desc" } },
-          comments: { orderBy: { createdAt: "asc" } },
-        },
+        select: { id: true },
       });
 
       await tx.taskHistory.create({
@@ -171,18 +166,18 @@ export async function POST(req: NextRequest) {
         },
       });
 
-      const withHistory = await tx.task.findUnique({
-        where: { id: created.id },
-        include: {
-          project: { select: { name: true, code: true } },
-          assignee: { select: { firstName: true, lastName: true, role: true } },
-          creator: { select: { firstName: true, lastName: true, role: true } },
-          history: { orderBy: { createdAt: "desc" } },
-          comments: { orderBy: { createdAt: "asc" } },
-        },
-      });
+      return created.id;
+    });
 
-      return withHistory!;
+    const task = await prisma.task.findUnique({
+      where: { id: createdId },
+      include: {
+        project: { select: { name: true, code: true } },
+        assignee: { select: { firstName: true, lastName: true, role: true } },
+        creator: { select: { firstName: true, lastName: true, role: true } },
+        history: { orderBy: { createdAt: "desc" } },
+        comments: { orderBy: { createdAt: "asc" } },
+      },
     });
 
     return NextResponse.json({ task }, { status: 201 });
