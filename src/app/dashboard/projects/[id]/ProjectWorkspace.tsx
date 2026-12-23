@@ -247,9 +247,10 @@ export default function ProjectWorkspace({
     inspectionDate: string;
     area: string;
     outcome: string;
+    workflowStage: string;
     followUpDate: string | null;
     findings: string | null;
-    conductedBy: { firstName: string; lastName: string };
+    conductedBy: { firstName: string; lastName: string; role?: string };
   }
 
   const [visitors, setVisitors] = useState<Visitor[]>([]);
@@ -264,13 +265,14 @@ export default function ProjectWorkspace({
 
   const [inspections, setInspections] = useState<Inspection[]>([]);
   const [inspectionsLoading, setInspectionsLoading] = useState(false);
-  const [inspectionType, setInspectionType] = useState("Structural Safety");
+  const [inspectionType, setInspectionType] = useState("STRUCTURAL_SAFETY");
   const [inspectorNameField, setInspectorNameField] = useState("");
   const [inspectionDate, setInspectionDate] = useState("");
   const [inspectionArea, setInspectionArea] = useState("");
-  const [inspectionOutcome, setInspectionOutcome] = useState("PASSED");
   const [inspectionFollowUp, setInspectionFollowUp] = useState("");
   const [inspectionFindings, setInspectionFindings] = useState("");
+  const [encodeOutcomes, setEncodeOutcomes] = useState<Record<string, string>>({});
+  const [encodeFindings, setEncodeFindings] = useState<Record<string, string>>({});
 
   // Load Visitors & Inspections
   useEffect(() => {
@@ -337,7 +339,7 @@ export default function ProjectWorkspace({
 
   const handleCreateInspection = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!inspectionType || !inspectorNameField || !inspectionDate || !inspectionArea || !inspectionOutcome) return;
+    if (!inspectionType || !inspectorNameField || !inspectionDate || !inspectionArea) return;
     setIsLoading(true);
     try {
       const res = await fetch(`/api/projects/${project.id}/inspections`, {
@@ -348,7 +350,6 @@ export default function ProjectWorkspace({
           inspectorName: inspectorNameField,
           inspectionDate,
           area: inspectionArea,
-          outcome: inspectionOutcome,
           followUpDate: inspectionFollowUp || null,
           findings: inspectionFindings || null,
         }),
@@ -359,11 +360,39 @@ export default function ProjectWorkspace({
         setInspectorNameField("");
         setInspectionDate("");
         setInspectionArea("");
-        setInspectionOutcome("PASSED");
         setInspectionFollowUp("");
         setInspectionFindings("");
+        router.refresh();
       } else {
-        alert(data.error || "Failed to save inspection");
+        alert(data.error || "Failed to create inspection request.");
+      }
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleInspectionAction = async (
+    inspectionId: string,
+    action: "PM_APPROVE" | "START_INSPECTION" | "ENCODE_RESULT",
+    extra?: { outcome?: string; findings?: string }
+  ) => {
+    setIsLoading(true);
+    try {
+      const res = await fetch(`/api/projects/${project.id}/inspections`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ inspectionId, action, ...extra }),
+      });
+      const data = await res.json();
+      if (res.ok && data.inspection) {
+        setInspections((prev) =>
+          prev.map((ins) => (ins.id === inspectionId ? data.inspection : ins))
+        );
+        router.refresh();
+      } else {
+        alert(data.error || "Inspection action failed.");
       }
     } catch (err) {
       console.error(err);
@@ -1737,43 +1766,180 @@ export default function ProjectWorkspace({
             {dailySubTab === "inspection" && (
               <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
                 <div>
-                  <h4 style={{ fontSize: "16px", fontWeight: 700 }}>Site Inspection Records</h4>
-                  <p style={{ fontSize: "13px", color: "var(--text-secondary)", marginTop: "4px" }}>Document site inspections, safety audits, and quality checks.</p>
+                  <h4 style={{ fontSize: "16px", fontWeight: 700 }}>Site Inspection Workflow</h4>
+                  <p style={{ fontSize: "13px", color: "var(--text-secondary)", marginTop: "4px" }}>
+                    4-stage pipeline: Construction Engineer (Request) → Project Manager (Approve) → Consultant (Review) → Office Engineer (Encode Result).
+                  </p>
                 </div>
-                {(isCE || isPM || isHeadOffice) && (
+
+                {/* Inspection Request Form — strictly visible ONLY to Construction Engineer */}
+                {isCE && (
                   <div className="glass-panel" style={{ padding: "24px", border: "1px dashed var(--border)" }}>
-                    <span style={{ fontSize: "12px", fontWeight: 700, color: "var(--accent)", textTransform: "uppercase", letterSpacing: "0.5px" }}>🔍 New Inspection Record</span>
+                    <span style={{ fontSize: "12px", fontWeight: 700, color: "var(--accent)", textTransform: "uppercase", letterSpacing: "0.5px" }}>
+                      🔍 New Inspection Request (CE Only)
+                    </span>
                     <form onSubmit={handleCreateInspection}>
                       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "16px", marginTop: "16px" }}>
-                        <div><label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "var(--text-secondary)", marginBottom: "6px" }}>Inspection Type *</label><select style={{ width: "100%", padding: "8px 12px" }} value={inspectionType} onChange={e => setInspectionType(e.target.value)}><option value="STRUCTURAL_SAFETY">Structural Safety</option><option value="QUALITY_CONTROL">Quality Control (QC)</option><option value="ENVIRONMENTAL_COMPLIANCE">Environmental Compliance</option><option value="FIRE_LIFE_SAFETY">Fire &amp; Life Safety</option><option value="MATERIAL_ACCEPTANCE">Material Acceptance</option><option value="FINAL_WALKTHROUGH">Final Walkthrough</option><option value="OTHER">Other</option></select></div>
-                        <div><label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "var(--text-secondary)", marginBottom: "6px" }}>Inspector Name *</label><input type="text" required placeholder="Full name of inspector" style={{ width: "100%", padding: "8px 12px" }} value={inspectorNameField} onChange={e => setInspectorNameField(e.target.value)} /></div>
-                        <div><label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "var(--text-secondary)", marginBottom: "6px" }}>Inspection Date *</label><input type="date" required style={{ width: "100%", padding: "8px 12px" }} value={inspectionDate} onChange={e => setInspectionDate(e.target.value)} /></div>
-                        <div><label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "var(--text-secondary)", marginBottom: "6px" }}>Area / Zone *</label><input type="text" required placeholder="e.g. Foundation, Block A" style={{ width: "100%", padding: "8px 12px" }} value={inspectionArea} onChange={e => setInspectionArea(e.target.value)} /></div>
-                        <div><label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "var(--text-secondary)", marginBottom: "6px" }}>Outcome *</label><select style={{ width: "100%", padding: "8px 12px" }} value={inspectionOutcome} onChange={e => setInspectionOutcome(e.target.value)}><option value="PASSED">Passed</option><option value="FAILED">Failed — Action Required</option><option value="CONDITIONAL">Conditional Pass</option><option value="PENDING">Pending Review</option></select></div>
-                        <div><label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "var(--text-secondary)", marginBottom: "6px" }}>Follow-up Due Date</label><input type="date" style={{ width: "100%", padding: "8px 12px" }} value={inspectionFollowUp} onChange={e => setInspectionFollowUp(e.target.value)} /></div>
+                        <div>
+                          <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "var(--text-secondary)", marginBottom: "6px" }}>Inspection Type *</label>
+                          <select style={{ width: "100%", padding: "8px 12px" }} value={inspectionType} onChange={e => setInspectionType(e.target.value)}>
+                            <option value="STRUCTURAL_SAFETY">Structural Safety</option>
+                            <option value="QUALITY_CONTROL">Quality Control (QC)</option>
+                            <option value="ENVIRONMENTAL_COMPLIANCE">Environmental Compliance</option>
+                            <option value="FIRE_LIFE_SAFETY">Fire &amp; Life Safety</option>
+                            <option value="MATERIAL_ACCEPTANCE">Material Acceptance</option>
+                            <option value="FINAL_WALKTHROUGH">Final Walkthrough</option>
+                            <option value="OTHER">Other</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "var(--text-secondary)", marginBottom: "6px" }}>Inspector Name *</label>
+                          <input type="text" required placeholder="Full name of inspector" style={{ width: "100%", padding: "8px 12px" }} value={inspectorNameField} onChange={e => setInspectorNameField(e.target.value)} />
+                        </div>
+                        <div>
+                          <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "var(--text-secondary)", marginBottom: "6px" }}>Inspection Date *</label>
+                          <input type="date" required style={{ width: "100%", padding: "8px 12px" }} value={inspectionDate} onChange={e => setInspectionDate(e.target.value)} />
+                        </div>
+                        <div>
+                          <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "var(--text-secondary)", marginBottom: "6px" }}>Area / Zone *</label>
+                          <input type="text" required placeholder="e.g. Foundation, Block A" style={{ width: "100%", padding: "8px 12px" }} value={inspectionArea} onChange={e => setInspectionArea(e.target.value)} />
+                        </div>
+                        <div>
+                          <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "var(--text-secondary)", marginBottom: "6px" }}>Follow-up Due Date</label>
+                          <input type="date" style={{ width: "100%", padding: "8px 12px" }} value={inspectionFollowUp} onChange={e => setInspectionFollowUp(e.target.value)} />
+                        </div>
                       </div>
-                      <div style={{ marginTop: "16px" }}><label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "var(--text-secondary)", marginBottom: "6px" }}>Findings &amp; Notes</label><textarea rows={3} placeholder="Describe findings or recommendations..." style={{ width: "100%", padding: "8px 12px", fontFamily: "inherit" }} value={inspectionFindings} onChange={e => setInspectionFindings(e.target.value)} /></div>
-                      <button type="submit" className="btn btn-primary" style={{ marginTop: "16px", backgroundColor: "var(--accent)", border: "none" }} disabled={isLoading}>{isLoading ? "Saving..." : "Save Inspection Record"}</button>
+                      <div style={{ marginTop: "16px" }}>
+                        <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "var(--text-secondary)", marginBottom: "6px" }}>Request Notes / Scope</label>
+                        <textarea rows={3} placeholder="Describe what needs to be inspected..." style={{ width: "100%", padding: "8px 12px", fontFamily: "inherit" }} value={inspectionFindings} onChange={e => setInspectionFindings(e.target.value)} />
+                      </div>
+                      <div style={{ fontSize: "11px", color: "var(--text-muted)", marginTop: "8px" }}>
+                        Initial outcome is automatically set to <strong>PENDING</strong>. Final Passed/Failed result is encoded by the Office Engineer after Consultant review.
+                      </div>
+                      <button type="submit" className="btn btn-primary" style={{ marginTop: "14px", backgroundColor: "var(--accent)", border: "none" }} disabled={isLoading}>
+                        {isLoading ? "Submitting..." : "📤 Submit Inspection Request"}
+                      </button>
                     </form>
                   </div>
                 )}
-                
+
                 <div className="glass-panel" style={{ padding: "24px" }}>
-                  <h4 style={{ fontSize: "14px", fontWeight: 700, marginBottom: "16px" }}>Inspection Logs</h4>
-                  {inspectionsLoading ? <div style={{ color: "var(--text-secondary)", fontSize: "13px" }}>Loading...</div> : inspections.length === 0 ? <p style={{ color: "var(--text-muted)", fontSize: "13px" }}>No inspection records logged yet.</p> : (
-                    <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
-                      {inspections.map(ins => (
-                        <div key={ins.id} style={{ padding: "14px", border: "1px solid var(--border)", borderRadius: "var(--radius-sm)", background: "var(--bg-base)" }}>
-                          <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "4px" }}>
-                            <h5 style={{ fontWeight: 700, fontSize: "14px" }}>{ins.inspectionType.replace(/_/g, " ")} <span style={{ fontSize: "11px", fontWeight: 600, padding: "2px 6px", borderRadius: "var(--radius-sm)", backgroundColor: ins.outcome === "PASSED" ? "rgba(34,197,94,0.15)" : ins.outcome === "FAILED" ? "rgba(239,68,68,0.15)" : "rgba(234,179,8,0.15)", color: ins.outcome === "PASSED" ? "var(--success)" : ins.outcome === "FAILED" ? "var(--error)" : "var(--warning)" }}>{ins.outcome}</span></h5>
-                            <span style={{ fontSize: "11px", color: "var(--text-secondary)" }}>{ins.inspectionDate}</span>
+                  <h4 style={{ fontSize: "14px", fontWeight: 700, marginBottom: "16px" }}>Inspection Requests &amp; Records</h4>
+                  {inspectionsLoading ? (
+                    <div style={{ color: "var(--text-secondary)", fontSize: "13px" }}>Loading...</div>
+                  ) : inspections.length === 0 ? (
+                    <p style={{ color: "var(--text-muted)", fontSize: "13px" }}>
+                      {isCE
+                        ? "No inspection requests created yet. Use the form above to submit a request."
+                        : "No inspection requests submitted by the Construction Engineer yet."}
+                    </p>
+                  ) : (
+                    <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+                      {inspections.map(ins => {
+                        const stage = ins.workflowStage || "REQUESTED";
+                        const stageColors: Record<string, { bg: string; color: string; label: string; awaiting: string }> = {
+                          REQUESTED: { bg: "#6366f122", color: "#6366f1", label: "Requested (CE)", awaiting: "Awaiting Project Manager approval" },
+                          PM_APPROVED: { bg: "#8b5cf622", color: "#8b5cf6", label: "PM Approved", awaiting: "Awaiting Consultant inspection review" },
+                          UNDER_INSPECTION: { bg: "#f59e0b22", color: "#f59e0b", label: "Under Inspection", awaiting: "Awaiting Office Engineer to encode result" },
+                          COMPLETED: { bg: "#22c55e22", color: "#22c55e", label: "Completed", awaiting: "Inspection Completed" },
+                        };
+                        const st = stageColors[stage] || stageColors.REQUESTED;
+                        const canPMApprove = isPM && currentUser.id === project.manager.id && stage === "REQUESTED";
+                        const canConsultantStart = isHeadOffice && stage === "PM_APPROVED";
+                        const canOEEncode = isOE && stage === "UNDER_INSPECTION";
+
+                        return (
+                          <div key={ins.id} style={{ padding: "16px", border: `1px solid ${st.color}44`, borderRadius: "var(--radius-sm)", background: "var(--bg-base)", display: "flex", flexDirection: "column", gap: "10px" }}>
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "12px", flexWrap: "wrap" }}>
+                              <div style={{ flex: 1 }}>
+                                <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginBottom: "6px" }}>
+                                  <span style={{ fontSize: "10px", fontWeight: 800, padding: "2px 10px", borderRadius: "var(--radius-full)", backgroundColor: st.bg, color: st.color, textTransform: "uppercase" }}>
+                                    {st.label}
+                                  </span>
+                                  <span style={{ fontSize: "10px", fontWeight: 700, padding: "2px 8px", borderRadius: "var(--radius-sm)", backgroundColor: ins.outcome === "PASSED" ? "rgba(34,197,94,0.15)" : ins.outcome === "FAILED" ? "rgba(239,68,68,0.15)" : "rgba(234,179,8,0.15)", color: ins.outcome === "PASSED" ? "var(--success)" : ins.outcome === "FAILED" ? "var(--error)" : "var(--warning)" }}>
+                                    {ins.outcome}
+                                  </span>
+                                  <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>⏳ {st.awaiting}</span>
+                                </div>
+                                <h5 style={{ fontWeight: 700, fontSize: "14px" }}>{ins.inspectionType.replace(/_/g, " ")}</h5>
+                                <div style={{ fontSize: "12px", color: "var(--text-secondary)", marginTop: "4px" }}>
+                                  Inspector: <strong>{ins.inspectorName}</strong> | Zone: <strong>{ins.area}</strong> | Date: <strong>{new Date(ins.inspectionDate).toLocaleDateString()}</strong>
+                                </div>
+                                {ins.findings && <p style={{ fontSize: "12px", marginTop: "6px", color: "var(--text-secondary)", lineHeight: "1.4" }}>{ins.findings}</p>}
+                                {ins.followUpDate && <div style={{ fontSize: "11px", color: "var(--warning)", marginTop: "4px" }}>⚠️ Follow-up Due: {new Date(ins.followUpDate).toLocaleDateString()}</div>}
+                              </div>
+
+                              <div style={{ display: "flex", flexDirection: "column", gap: "6px", flexShrink: 0 }}>
+                                {canPMApprove && (
+                                  <button
+                                    onClick={() => handleInspectionAction(ins.id, "PM_APPROVE")}
+                                    disabled={isLoading}
+                                    className="btn btn-primary"
+                                    style={{ fontSize: "11px", padding: "6px 12px", backgroundColor: "#22c55e", border: "none" }}
+                                  >
+                                    ✅ Approve Inspection
+                                  </button>
+                                )}
+                                {canConsultantStart && (
+                                  <button
+                                    onClick={() => handleInspectionAction(ins.id, "START_INSPECTION")}
+                                    disabled={isLoading}
+                                    className="btn btn-primary"
+                                    style={{ fontSize: "11px", padding: "6px 12px", backgroundColor: "#f59e0b", border: "none" }}
+                                  >
+                                    🔍 Start Consultant Review
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            {canOEEncode && (
+                              <div style={{ marginTop: "6px", padding: "12px", borderRadius: "var(--radius-sm)", backgroundColor: "rgba(16,185,129,0.06)", border: "1px dashed var(--success)", display: "flex", flexDirection: "column", gap: "10px" }}>
+                                <div style={{ fontSize: "11px", fontWeight: 700, color: "var(--success)", textTransform: "uppercase" }}>
+                                  📝 Encode Final Inspection Result (Office Engineer)
+                                </div>
+                                <div style={{ display: "grid", gridTemplateColumns: "180px 1fr", gap: "10px", alignItems: "start" }}>
+                                  <select
+                                    value={encodeOutcomes[ins.id] || "PASSED"}
+                                    onChange={e => setEncodeOutcomes({ ...encodeOutcomes, [ins.id]: e.target.value })}
+                                    style={{ padding: "8px 10px", fontSize: "12px" }}
+                                  >
+                                    <option value="PASSED">PASSED</option>
+                                    <option value="FAILED">FAILED</option>
+                                    <option value="CONDITIONAL">CONDITIONAL</option>
+                                  </select>
+                                  <input
+                                    type="text"
+                                    placeholder="Final inspection findings / remarks..."
+                                    value={encodeFindings[ins.id] ?? ""}
+                                    onChange={e => setEncodeFindings({ ...encodeFindings, [ins.id]: e.target.value })}
+                                    style={{ padding: "8px 10px", fontSize: "12px" }}
+                                  />
+                                </div>
+                                <div>
+                                  <button
+                                    onClick={() =>
+                                      handleInspectionAction(ins.id, "ENCODE_RESULT", {
+                                        outcome: encodeOutcomes[ins.id] || "PASSED",
+                                        findings: encodeFindings[ins.id] ?? "",
+                                      })
+                                    }
+                                    disabled={isLoading}
+                                    className="btn btn-primary"
+                                    style={{ fontSize: "11px", padding: "6px 14px", backgroundColor: "var(--success)", border: "none" }}
+                                  >
+                                    Save Final Result &amp; Complete
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+
+                            <div style={{ fontSize: "10px", color: "var(--text-muted)", borderTop: "1px solid var(--border)", paddingTop: "6px", textAlign: "right" }}>
+                              Requested By: {ins.conductedBy.firstName} {ins.conductedBy.lastName}
+                            </div>
                           </div>
-                          <div style={{ fontSize: "12px", color: "var(--text-secondary)" }}>Inspector: <strong>{ins.inspectorName}</strong> | Zone: <strong>{ins.area}</strong></div>
-                          {ins.findings && <p style={{ fontSize: "12px", marginTop: "6px" }}>{ins.findings}</p>}
-                          {ins.followUpDate && <div style={{ fontSize: "11px", color: "var(--warning)", marginTop: "4px" }}>⚠️ Follow-up Due: {ins.followUpDate}</div>}
-                          <div style={{ fontSize: "10px", color: "var(--text-muted)", marginTop: "8px", borderTop: "1px solid var(--border)", paddingTop: "6px", textAlign: "right" }}>Conducted By: {ins.conductedBy.firstName} {ins.conductedBy.lastName}</div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>

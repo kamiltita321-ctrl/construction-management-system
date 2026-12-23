@@ -1,24 +1,58 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { verifyApiAuth } from "@/lib/auth-server";
+import { verifyApiAuth, isExecutive } from "@/lib/auth-server";
 import { Role } from "@prisma/client";
 
-// GET /api/projects/[id]/inspections
+const STAGE_LABELS: Record<string, string> = {
+  REQUESTED: "Requested by CE",
+  PM_APPROVED: "PM Approved",
+  UNDER_INSPECTION: "Under Inspection (Consultant)",
+  COMPLETED: "Completed",
+};
+
+const VALID_FINAL_OUTCOMES = ["PASSED", "FAILED", "CONDITIONAL"];
+
+// GET /api/projects/[id]/inspections - Authorized list of inspection requests & records
 export async function GET(
-  req: NextRequest,
+  _req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const auth = await verifyApiAuth();
     if (!auth.authorized) return auth.response;
     const { id } = await params;
+    const { role, userId } = auth.session;
+
+    const project = await prisma.project.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        managerId: true,
+        engineers: { select: { id: true } },
+      },
+    });
+
+    if (!project) {
+      return NextResponse.json({ error: "Project not found." }, { status: 404 });
+    }
+
+    const canView =
+      isExecutive(role as Role) ||
+      (role === Role.PROJECT_MANAGER && project.managerId === userId) ||
+      role === Role.CONSTRUCTION_ENGINEER ||
+      role === Role.SITE_ENGINEER ||
+      project.engineers.some((e) => e.id === userId);
+
+    if (!canView) {
+      return NextResponse.json({ error: "Forbidden." }, { status: 403 });
+    }
 
     const inspections = await prisma.inspectionRecord.findMany({
       where: { projectId: id },
       include: {
-        conductedBy: { select: { firstName: true, lastName: true } },
+        conductedBy: { select: { firstName: true, lastName: true, role: true } },
       },
-      orderBy: { inspectionDate: "desc" },
+      orderBy: { createdAt: "desc" },
     });
 
     return NextResponse.json({ inspections });
@@ -28,7 +62,7 @@ export async function GET(
   }
 }
 
-// POST /api/projects/[id]/inspections - Create inspection request (CE / PM / Exec)
+// POST /api/projects/[id]/inspections - Create inspection request (Construction Engineer ONLY)
 export async function POST(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
@@ -38,49 +72,87 @@ export async function POST(
     if (!auth.authorized) return auth.response;
 
     const { id } = await params;
-    const { userId, role } = auth.session;
+    const { userId, role, firstName, lastName } = auth.session;
 
-    // Spec §2: Head Construction Engineer (CONSTRUCTION_ENGINEER) initiates inspection
-    const canCreate =
-      role === Role.CONSTRUCTION_ENGINEER ||
-      role === Role.PROJECT_MANAGER ||
-      role === Role.SYSTEM_ADMIN ||
-      role === Role.GENERAL_MANAGER ||
-      role === Role.DEPUTY_GENERAL_MANAGER ||
-      role === Role.VP_OF_CONSTRUCTION;
-
-    if (!canCreate) {
+    // Strict rule: ONLY the Construction Engineer can request / create an inspection
+    if (role !== Role.CONSTRUCTION_ENGINEER) {
       return NextResponse.json(
-        { error: "Access denied. Only Construction Engineers or above can initiate inspections." },
+        { error: "Only the Construction Engineer can create an inspection request." },
         { status: 403 }
       );
+    }
+
+    const project = await prisma.project.findUnique({
+      where: { id },
+      select: { id: true, name: true, managerId: true },
+    });
+
+    if (!project) {
+      return NextResponse.json({ error: "Project not found." }, { status: 404 });
     }
 
     const body = await req.json();
     const { inspectionType, inspectorName, inspectionDate, area, followUpDate, findings } = body;
 
-    if (!inspectionType || !inspectorName || !inspectionDate || !area) {
+    if (
+      !inspectionType ||
+      !String(inspectionType).trim() ||
+      !inspectorName ||
+      !String(inspectorName).trim() ||
+      !inspectionDate ||
+      !area ||
+      !String(area).trim()
+    ) {
       return NextResponse.json(
         { error: "Missing required fields: inspectionType, inspectorName, inspectionDate, area" },
         { status: 400 }
       );
     }
 
-    const inspection = await prisma.inspectionRecord.create({
-      data: {
-        inspectionType,
-        inspectorName,
-        inspectionDate: new Date(inspectionDate),
-        area,
-        outcome: "PENDING",
-        followUpDate: followUpDate ? new Date(followUpDate) : null,
-        findings,
-        workflowStage: "REQUESTED",
-        projectId: id,
-        conductedById: userId,
-      },
+    const parsedDate = new Date(inspectionDate);
+    if (isNaN(parsedDate.getTime())) {
+      return NextResponse.json({ error: "Invalid inspectionDate value." }, { status: 400 });
+    }
+
+    const parsedFollowUp = followUpDate ? new Date(followUpDate) : null;
+    if (followUpDate && (!parsedFollowUp || isNaN(parsedFollowUp.getTime()))) {
+      return NextResponse.json({ error: "Invalid followUpDate value." }, { status: 400 });
+    }
+
+    // Create record with PENDING outcome and REQUESTED stage (cannot be overridden on create)
+    const createdId = await prisma.$transaction(async (tx) => {
+      const created = await tx.inspectionRecord.create({
+        data: {
+          inspectionType: String(inspectionType).trim(),
+          inspectorName: String(inspectorName).trim(),
+          inspectionDate: parsedDate,
+          area: String(area).trim(),
+          outcome: "PENDING",
+          followUpDate: parsedFollowUp,
+          findings: findings ? String(findings).trim() : null,
+          workflowStage: "REQUESTED",
+          projectId: id,
+          conductedById: userId,
+        },
+        select: { id: true },
+      });
+
+      await tx.notification.create({
+        data: {
+          userId: project.managerId,
+          title: `Inspection Request: ${String(inspectionType).replace(/_/g, " ")}`,
+          message: `Requested by Construction Engineer ${firstName} ${lastName} for area "${String(area).trim()}". Awaiting PM approval.`,
+          link: `/dashboard/projects/${id}`,
+        },
+      });
+
+      return created.id;
+    });
+
+    const inspection = await prisma.inspectionRecord.findUnique({
+      where: { id: createdId },
       include: {
-        conductedBy: { select: { firstName: true, lastName: true } },
+        conductedBy: { select: { firstName: true, lastName: true, role: true } },
       },
     });
 
@@ -91,8 +163,8 @@ export async function POST(
   }
 }
 
-// PUT /api/projects/[id]/inspections/[inspId] handled via separate route
-// PATCH /api/projects/[id]/inspections - Advance workflow stage or encode result
+// PATCH /api/projects/[id]/inspections - Strict sequential workflow transitions
+// REQUESTED (CE) -> PM_APPROVED (PM) -> UNDER_INSPECTION (Consultant/Head Office) -> COMPLETED (Office Engineer)
 export async function PATCH(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
@@ -101,7 +173,8 @@ export async function PATCH(
     const auth = await verifyApiAuth();
     if (!auth.authorized) return auth.response;
 
-    const { role } = auth.session;
+    const { id } = await params;
+    const { role, userId, firstName, lastName } = auth.session;
     const body = await req.json();
     const { inspectionId, action, outcome, findings } = body;
 
@@ -109,49 +182,191 @@ export async function PATCH(
       return NextResponse.json({ error: "Missing inspectionId or action" }, { status: 400 });
     }
 
-    const inspection = await prisma.inspectionRecord.findUnique({ where: { id: inspectionId } });
-    if (!inspection) {
+    const inspection = await prisma.inspectionRecord.findUnique({
+      where: { id: inspectionId },
+      include: {
+        project: {
+          select: {
+            id: true,
+            managerId: true,
+            engineers: { select: { id: true, role: true } },
+          },
+        },
+      },
+    });
+
+    if (!inspection || inspection.projectId !== id) {
       return NextResponse.json({ error: "Inspection not found" }, { status: 404 });
     }
 
-    let updateData: any = {};
+    const stage = inspection.workflowStage;
+    if (stage === "COMPLETED") {
+      return NextResponse.json(
+        { error: "This inspection is already completed and locked." },
+        { status: 400 }
+      );
+    }
+
+    const isPM = role === Role.PROJECT_MANAGER;
+    const isExec = isExecutive(role as Role);
+    const isOE = role === Role.OFFICE_ENGINEER;
+    const actorName = `${firstName} ${lastName}`;
+    const pageLink = `/dashboard/projects/${id}`;
+    const notifTitle = `Inspection: ${inspection.inspectionType.replace(/_/g, " ")} (${inspection.area})`;
+
+    let updateData: Record<string, unknown> = {};
+    const notificationsToCreate: Array<{ userId: string; title: string; message: string; link: string }> = [];
 
     if (action === "PM_APPROVE") {
-      if (role !== Role.PROJECT_MANAGER && !["SYSTEM_ADMIN","GENERAL_MANAGER","DEPUTY_GENERAL_MANAGER","VP_OF_CONSTRUCTION"].includes(role)) {
-        return NextResponse.json({ error: "Only Project Managers can approve inspections." }, { status: 403 });
-      }
-      updateData = { workflowStage: "PM_APPROVED" };
-    } else if (action === "START_INSPECTION") {
-      // External consultant starts
-      updateData = { workflowStage: "UNDER_INSPECTION" };
-    } else if (action === "ENCODE_RESULT") {
-      // Office Engineer encodes final result (spec §2)
-      const canEncode =
-        role === Role.OFFICE_ENGINEER ||
-        role === Role.PROJECT_MANAGER ||
-        role === Role.SYSTEM_ADMIN ||
-        role === Role.GENERAL_MANAGER ||
-        role === Role.DEPUTY_GENERAL_MANAGER ||
-        role === Role.VP_OF_CONSTRUCTION;
-
-      if (!canEncode) {
+      if (!isPM) {
         return NextResponse.json(
-          { error: "Only Office Engineers can encode final inspection results." },
+          { error: "Only the Project Manager can approve inspection requests." },
           { status: 403 }
         );
       }
-      if (!outcome) {
-        return NextResponse.json({ error: "outcome is required for result encoding" }, { status: 400 });
+      if (inspection.project.managerId !== userId) {
+        return NextResponse.json(
+          { error: "You do not manage this project." },
+          { status: 403 }
+        );
       }
-      updateData = { workflowStage: "COMPLETED", outcome, findings: findings || inspection.findings };
+      if (stage !== "REQUESTED") {
+        return NextResponse.json(
+          { error: `Cannot approve: current stage is "${STAGE_LABELS[stage] || stage}".` },
+          { status: 400 }
+        );
+      }
+      updateData = { workflowStage: "PM_APPROVED" };
+
+      const execUsers = await prisma.user.findMany({
+        where: {
+          role: {
+            in: [
+              Role.SYSTEM_ADMIN,
+              Role.GENERAL_MANAGER,
+              Role.DEPUTY_GENERAL_MANAGER,
+              Role.VP_OF_CONSTRUCTION,
+            ],
+          },
+          isActive: true,
+        },
+        select: { id: true },
+      });
+      for (const ex of execUsers) {
+        notificationsToCreate.push({
+          userId: ex.id,
+          title: notifTitle,
+          message: `Approved by Project Manager ${actorName}. Ready for Consultant inspection review.`,
+          link: pageLink,
+        });
+      }
+    } else if (action === "START_INSPECTION") {
+      if (!isExec) {
+        return NextResponse.json(
+          { error: "Only Consultant (Head Office) roles can perform inspection review." },
+          { status: 403 }
+        );
+      }
+      if (stage !== "PM_APPROVED") {
+        return NextResponse.json(
+          { error: `Cannot start inspection review: current stage is "${STAGE_LABELS[stage] || stage}".` },
+          { status: 400 }
+        );
+      }
+      updateData = { workflowStage: "UNDER_INSPECTION" };
+
+      const officeEngineers = inspection.project.engineers.filter(
+        (e) => e.role === Role.OFFICE_ENGINEER
+      );
+      if (officeEngineers.length > 0) {
+        for (const oe of officeEngineers) {
+          notificationsToCreate.push({
+            userId: oe.id,
+            title: notifTitle,
+            message: `Consultant review initiated by ${actorName}. Ready for Office Engineer to encode final result.`,
+            link: pageLink,
+          });
+        }
+      } else {
+        const fallbackOEs = await prisma.user.findMany({
+          where: { role: Role.OFFICE_ENGINEER, isActive: true },
+          select: { id: true },
+        });
+        for (const oe of fallbackOEs) {
+          notificationsToCreate.push({
+            userId: oe.id,
+            title: notifTitle,
+            message: `Consultant review initiated by ${actorName}. Ready for Office Engineer to encode final result.`,
+            link: pageLink,
+          });
+        }
+      }
+    } else if (action === "ENCODE_RESULT") {
+      if (!isOE) {
+        return NextResponse.json(
+          { error: "Only the Office Engineer can encode final inspection results." },
+          { status: 403 }
+        );
+      }
+      if (stage !== "UNDER_INSPECTION") {
+        return NextResponse.json(
+          { error: `Cannot encode result: current stage is "${STAGE_LABELS[stage] || stage}".` },
+          { status: 400 }
+        );
+      }
+      if (!outcome || !VALID_FINAL_OUTCOMES.includes(String(outcome))) {
+        return NextResponse.json(
+          { error: `Invalid outcome. Must be one of: ${VALID_FINAL_OUTCOMES.join(", ")}` },
+          { status: 400 }
+        );
+      }
+      updateData = {
+        workflowStage: "COMPLETED",
+        outcome: String(outcome),
+        findings: findings !== undefined ? String(findings).trim() || inspection.findings : inspection.findings,
+      };
+
+      notificationsToCreate.push({
+        userId: inspection.conductedById,
+        title: notifTitle,
+        message: `Final inspection result encoded as ${outcome} by Office Engineer ${actorName}.`,
+        link: pageLink,
+      });
+      if (inspection.project.managerId !== inspection.conductedById) {
+        notificationsToCreate.push({
+          userId: inspection.project.managerId,
+          title: notifTitle,
+          message: `Final inspection result encoded as ${outcome} by Office Engineer ${actorName}.`,
+          link: pageLink,
+        });
+      }
     } else {
       return NextResponse.json({ error: "Unknown action" }, { status: 400 });
     }
 
-    const updated = await prisma.inspectionRecord.update({
+    // Optimistic stage guard inside TiDB-safe transaction (no `include` inside tx)
+    const count = await prisma.$transaction(async (tx) => {
+      const result = await tx.inspectionRecord.updateMany({
+        where: { id: inspectionId, projectId: id, workflowStage: stage },
+        data: updateData,
+      });
+      if (result.count === 0) return 0;
+      if (notificationsToCreate.length > 0) {
+        await tx.notification.createMany({ data: notificationsToCreate });
+      }
+      return result.count;
+    });
+
+    if (count === 0) {
+      return NextResponse.json(
+        { error: "This inspection was modified by another user. Please refresh and try again." },
+        { status: 409 }
+      );
+    }
+
+    const updated = await prisma.inspectionRecord.findUnique({
       where: { id: inspectionId },
-      data: updateData,
-      include: { conductedBy: { select: { firstName: true, lastName: true } } },
+      include: { conductedBy: { select: { firstName: true, lastName: true, role: true } } },
     });
 
     return NextResponse.json({ inspection: updated });
