@@ -52,7 +52,9 @@ export default function InventoryDashboard({
   
   // Modals state
   const [isAddMaterialOpen, setIsAddMaterialOpen] = useState(false);
+  const [isEditMaterialOpen, setIsEditMaterialOpen] = useState(false);
   const [isAddStockOpen, setIsAddStockOpen] = useState(false);
+  const [isEditLogOpen, setIsEditLogOpen] = useState(false);
   const [isAllocateOpen, setIsAllocateOpen] = useState(false);
   const [selectedMaterialId, setSelectedMaterialId] = useState("");
 
@@ -60,6 +62,21 @@ export default function InventoryDashboard({
   const [matName, setMatName] = useState("");
   const [matUnit, setMatUnit] = useState("bags");
   const [matMinStock, setMatMinStock] = useState("");
+
+  // Edit Material Form
+  const [editMatId, setEditMatId] = useState("");
+  const [editMatName, setEditMatName] = useState("");
+  const [editMatUnit, setEditMatUnit] = useState("bags");
+  const [editMatMinStock, setEditMatMinStock] = useState("0");
+  const [editMatStockCount, setEditMatStockCount] = useState("0");
+
+  // Edit Stock Log Form
+  const [editLogId, setEditLogId] = useState("");
+  const [editLogMaterialName, setEditLogMaterialName] = useState("");
+  const [editLogUnit, setEditLogUnit] = useState("");
+  const [editLogActionType, setEditLogActionType] = useState("");
+  const [editLogQty, setEditLogQty] = useState("");
+  const [editLogRef, setEditLogRef] = useState("");
 
   // Add Stock Form
   const [stockQty, setStockQty] = useState("");
@@ -70,12 +87,13 @@ export default function InventoryDashboard({
 
   const [isLoading, setIsLoading] = useState(false);
 
-  const isExecutiveOrPM = 
-    currentUser.role === "SYSTEM_ADMIN" || 
-    currentUser.role === "GENERAL_MANAGER" || 
-    currentUser.role === "DEPUTY_GENERAL_MANAGER" || 
-    currentUser.role === "VP_OF_CONSTRUCTION" || 
-    currentUser.role === "PROJECT_MANAGER";
+  const isExecutive =
+    currentUser.role === "SYSTEM_ADMIN" ||
+    currentUser.role === "GENERAL_MANAGER" ||
+    currentUser.role === "DEPUTY_GENERAL_MANAGER" ||
+    currentUser.role === "VP_OF_CONSTRUCTION";
+
+  const isExecutiveOrPM = isExecutive || currentUser.role === "PROJECT_MANAGER";
 
   const handleAddMaterial = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -182,6 +200,131 @@ export default function InventoryDashboard({
         router.refresh();
       } else {
         alert(data.error || "Failed to allocate material.");
+      }
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const refreshMaterials = async () => {
+    const refreshRes = await fetch("/api/materials");
+    const refreshData = await refreshRes.json();
+    if (refreshRes.ok && refreshData.materials) {
+      setMaterials(refreshData.materials);
+    }
+  };
+
+  const openEditMaterial = (m: Material) => {
+    setEditMatId(m.id);
+    setEditMatName(m.name);
+    setEditMatUnit(m.unit);
+    setEditMatMinStock(String(m.minStock));
+    setEditMatStockCount(String(m.stockCount));
+    setIsEditMaterialOpen(true);
+  };
+
+  const handleEditMaterial = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editMatId || !editMatName.trim() || !editMatUnit.trim()) return;
+    setIsLoading(true);
+    try {
+      const res = await fetch(`/api/materials/${editMatId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: editMatName.trim(),
+          unit: editMatUnit.trim(),
+          minStock: parseFloat(editMatMinStock) || 0,
+          stockCount: parseFloat(editMatStockCount) || 0,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.material) {
+        setMaterials((prev) =>
+          prev.map((m) => (m.id === editMatId ? data.material : m))
+        );
+        setIsEditMaterialOpen(false);
+        router.refresh();
+      } else {
+        alert(data.error || "Failed to update material.");
+      }
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleDeleteMaterial = async (m: Material) => {
+    if (!confirm(`Remove "${m.name}" from Master Inventory? This cannot be undone.`)) return;
+    setIsLoading(true);
+    try {
+      const res = await fetch(`/api/materials/${m.id}`, { method: "DELETE" });
+      const data = await res.json();
+      if (res.ok) {
+        setMaterials((prev) => prev.filter((item) => item.id !== m.id));
+        router.refresh();
+      } else {
+        alert(data.error || "Failed to remove material.");
+      }
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const openEditLog = (log: MaterialLog & { materialName: string; unit: string }) => {
+    setEditLogId(log.id);
+    setEditLogMaterialName(log.materialName);
+    setEditLogUnit(log.unit);
+    setEditLogActionType(log.actionType);
+    setEditLogQty(String(Math.abs(log.quantity)));
+    setEditLogRef(log.referenceId || "");
+    setIsEditLogOpen(true);
+  };
+
+  const handleEditLog = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editLogId || !editLogQty) return;
+    setIsLoading(true);
+    try {
+      const res = await fetch(`/api/materials/log/${editLogId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          quantity: parseFloat(editLogQty),
+          referenceId: editLogRef,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        await refreshMaterials();
+        setIsEditLogOpen(false);
+        router.refresh();
+      } else {
+        alert(data.error || "Failed to update stock entry.");
+      }
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleDeleteLog = async (log: MaterialLog & { materialName: string; unit: string }) => {
+    if (!confirm(`Remove this ${log.actionType} entry (${log.quantity > 0 ? "+" : ""}${log.quantity} ${log.unit} of ${log.materialName}) and revert the stock balance?`)) return;
+    setIsLoading(true);
+    try {
+      const res = await fetch(`/api/materials/log/${log.id}`, { method: "DELETE" });
+      const data = await res.json();
+      if (res.ok) {
+        await refreshMaterials();
+        router.refresh();
+      } else {
+        alert(data.error || "Failed to remove stock entry.");
       }
     } catch (err) {
       console.error(err);
@@ -310,7 +453,7 @@ export default function InventoryDashboard({
                       </td>
                       {isExecutiveOrPM && (
                         <td style={{ padding: "16px", textAlign: "right" }}>
-                          <div style={{ display: "flex", gap: "8px", justifyContent: "flex-end" }}>
+                          <div style={{ display: "flex", gap: "8px", justifyContent: "flex-end", flexWrap: "wrap" }}>
                             <button
                               onClick={() => {
                                 setSelectedMaterialId(m.id);
@@ -332,6 +475,27 @@ export default function InventoryDashboard({
                             >
                               🏗️ Allocate
                             </button>
+                            {isExecutive && (
+                              <>
+                                <button
+                                  onClick={() => openEditMaterial(m)}
+                                  className="btn btn-secondary"
+                                  style={{ padding: "5px 10px", fontSize: "12px" }}
+                                  title="Edit material details & stock"
+                                >
+                                  ✏️ Edit
+                                </button>
+                                <button
+                                  onClick={() => handleDeleteMaterial(m)}
+                                  disabled={isLoading}
+                                  className="btn btn-secondary"
+                                  style={{ padding: "5px 10px", fontSize: "12px", borderColor: "var(--error)", color: "var(--error)" }}
+                                  title="Remove material"
+                                >
+                                  🗑️ Remove
+                                </button>
+                              </>
+                            )}
                           </div>
                         </td>
                       )}
@@ -407,40 +571,71 @@ export default function InventoryDashboard({
                 <th style={{ padding: "16px" }}>Quantity Change</th>
                 <th style={{ padding: "16px" }}>Type</th>
                 <th style={{ padding: "16px" }}>Reference</th>
+                {isExecutiveOrPM && <th style={{ padding: "16px", textAlign: "right" }}>Actions</th>}
               </tr>
             </thead>
             <tbody>
               {allLogs.length === 0 ? (
                 <tr>
-                  <td colSpan={5} style={{ padding: "24px", color: "var(--text-muted)", textAlign: "center" }}>
+                  <td colSpan={isExecutiveOrPM ? 6 : 5} style={{ padding: "24px", color: "var(--text-muted)", textAlign: "center" }}>
                     No ledger transactions logged.
                   </td>
                 </tr>
               ) : (
-                allLogs.map((log) => (
-                  <tr key={log.id} style={{ borderBottom: "1px solid var(--border)", fontSize: "13px" }}>
-                    <td style={{ padding: "16px" }}>{new Date(log.createdAt).toLocaleString()}</td>
-                    <td style={{ padding: "16px", fontWeight: 600 }}>{log.materialName}</td>
-                    <td style={{ padding: "16px", fontWeight: 700, color: log.quantity > 0 ? "var(--success)" : "var(--error)" }}>
-                      {log.quantity > 0 ? `+${log.quantity}` : log.quantity} {log.unit}
-                    </td>
-                    <td style={{ padding: "16px" }}>
-                      <span
-                        style={{
-                          padding: "2px 6px",
-                          fontSize: "10px",
-                          fontWeight: 700,
-                          borderRadius: "var(--radius-sm)",
-                          backgroundColor: log.actionType === "STOCK_IN" ? "rgba(34, 197, 94, 0.1)" : "rgba(239, 68, 68, 0.1)",
-                          color: log.actionType === "STOCK_IN" ? "var(--success)" : "var(--error)",
-                        }}
-                      >
-                        {log.actionType}
-                      </span>
-                    </td>
-                    <td style={{ padding: "16px", color: "var(--text-secondary)" }}>{log.referenceId || "Direct Stock Entry"}</td>
-                  </tr>
-                ))
+                allLogs.map((log) => {
+                  const isLocked =
+                    !!log.referenceId &&
+                    (log.referenceId.startsWith("ALLOCATION_") || log.referenceId.startsWith("VOUCHER_"));
+                  return (
+                    <tr key={log.id} style={{ borderBottom: "1px solid var(--border)", fontSize: "13px" }}>
+                      <td style={{ padding: "16px" }}>{new Date(log.createdAt).toLocaleString()}</td>
+                      <td style={{ padding: "16px", fontWeight: 600 }}>{log.materialName}</td>
+                      <td style={{ padding: "16px", fontWeight: 700, color: log.quantity > 0 ? "var(--success)" : "var(--error)" }}>
+                        {log.quantity > 0 ? `+${log.quantity}` : log.quantity} {log.unit}
+                      </td>
+                      <td style={{ padding: "16px" }}>
+                        <span
+                          style={{
+                            padding: "2px 6px",
+                            fontSize: "10px",
+                            fontWeight: 700,
+                            borderRadius: "var(--radius-sm)",
+                            backgroundColor: log.actionType === "STOCK_IN" ? "rgba(34, 197, 94, 0.1)" : "rgba(239, 68, 68, 0.1)",
+                            color: log.actionType === "STOCK_IN" ? "var(--success)" : "var(--error)",
+                          }}
+                        >
+                          {log.actionType}
+                        </span>
+                      </td>
+                      <td style={{ padding: "16px", color: "var(--text-secondary)" }}>{log.referenceId || "Direct Stock Entry"}</td>
+                      {isExecutiveOrPM && (
+                        <td style={{ padding: "16px", textAlign: "right" }}>
+                          {isLocked ? (
+                            <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>Locked</span>
+                          ) : (
+                            <div style={{ display: "flex", gap: "6px", justifyContent: "flex-end" }}>
+                              <button
+                                onClick={() => openEditLog(log)}
+                                className="btn btn-secondary"
+                                style={{ padding: "4px 8px", fontSize: "11px" }}
+                              >
+                                ✏️ Edit
+                              </button>
+                              <button
+                                onClick={() => handleDeleteLog(log)}
+                                disabled={isLoading}
+                                className="btn btn-secondary"
+                                style={{ padding: "4px 8px", fontSize: "11px", borderColor: "var(--error)", color: "var(--error)" }}
+                              >
+                                🗑️ Remove
+                              </button>
+                            </div>
+                          )}
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -499,6 +694,70 @@ export default function InventoryDashboard({
               <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", marginTop: "10px" }}>
                 <button type="button" className="btn btn-secondary" onClick={() => setIsAddStockOpen(false)}>Cancel</button>
                 <button type="submit" className="btn btn-primary" style={{ backgroundColor: "var(--accent)", border: "none" }} disabled={isLoading}>{isLoading ? "Restocking..." : "Log Restock"}</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Material Modal */}
+      {isEditMaterialOpen && (
+        <div style={{ position: "fixed", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.6)", backdropFilter: "blur(4px)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 100, padding: "24px" }}>
+          <div className="glass-panel" style={{ width: "100%", maxWidth: "420px", padding: "32px", margin: "auto", backgroundColor: "var(--bg-surface)" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "20px" }}>
+              <h4 style={{ fontSize: "18px", fontWeight: 700 }}>Edit Material &amp; Stock</h4>
+              <button style={{ background: "none", border: "none", fontSize: "20px", cursor: "pointer", color: "var(--text-secondary)" }} onClick={() => setIsEditMaterialOpen(false)}>&times;</button>
+            </div>
+            <form onSubmit={handleEditMaterial} style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+              <div>
+                <label style={{ display: "block", fontSize: "12px", fontWeight: 600, marginBottom: "4px" }}>Material Name *</label>
+                <input type="text" required style={{ width: "100%", padding: "10px", background: "rgba(0,0,0,0.15)", border: "1px solid var(--border)", borderRadius: "var(--radius-sm)", color: "inherit" }} value={editMatName} onChange={(e) => setEditMatName(e.target.value)} />
+              </div>
+              <div>
+                <label style={{ display: "block", fontSize: "12px", fontWeight: 600, marginBottom: "4px" }}>Unit of Measurement *</label>
+                <input type="text" required style={{ width: "100%", padding: "10px", background: "rgba(0,0,0,0.15)", border: "1px solid var(--border)", borderRadius: "var(--radius-sm)", color: "inherit" }} value={editMatUnit} onChange={(e) => setEditMatUnit(e.target.value)} />
+              </div>
+              <div>
+                <label style={{ display: "block", fontSize: "12px", fontWeight: 600, marginBottom: "4px" }}>Min Safety Level Alert</label>
+                <input type="number" step="any" min="0" style={{ width: "100%", padding: "10px", background: "rgba(0,0,0,0.15)", border: "1px solid var(--border)", borderRadius: "var(--radius-sm)", color: "inherit" }} value={editMatMinStock} onChange={(e) => setEditMatMinStock(e.target.value)} />
+              </div>
+              <div>
+                <label style={{ display: "block", fontSize: "12px", fontWeight: 600, marginBottom: "4px" }}>Current Global Unallocated Stock</label>
+                <input type="number" step="any" min="0" style={{ width: "100%", padding: "10px", background: "rgba(0,0,0,0.15)", border: "1px solid var(--border)", borderRadius: "var(--radius-sm)", color: "inherit" }} value={editMatStockCount} onChange={(e) => setEditMatStockCount(e.target.value)} />
+                <span style={{ fontSize: "10px", color: "var(--text-muted)" }}>Adjusting this automatically logs a ledger entry.</span>
+              </div>
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", marginTop: "10px" }}>
+                <button type="button" className="btn btn-secondary" onClick={() => setIsEditMaterialOpen(false)}>Cancel</button>
+                <button type="submit" className="btn btn-primary" style={{ backgroundColor: "var(--accent)", border: "none" }} disabled={isLoading}>{isLoading ? "Saving..." : "Save Changes"}</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Stock Ledger Entry Modal */}
+      {isEditLogOpen && (
+        <div style={{ position: "fixed", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.6)", backdropFilter: "blur(4px)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 100, padding: "24px" }}>
+          <div className="glass-panel" style={{ width: "100%", maxWidth: "400px", padding: "32px", margin: "auto", backgroundColor: "var(--bg-surface)" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "20px" }}>
+              <h4 style={{ fontSize: "18px", fontWeight: 700 }}>Edit {editLogActionType} Entry</h4>
+              <button style={{ background: "none", border: "none", fontSize: "20px", cursor: "pointer", color: "var(--text-secondary)" }} onClick={() => setIsEditLogOpen(false)}>&times;</button>
+            </div>
+            <form onSubmit={handleEditLog} style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+              <div style={{ fontSize: "12px", color: "var(--text-secondary)" }}>
+                Material: <strong>{editLogMaterialName}</strong> ({editLogUnit})
+              </div>
+              <div>
+                <label style={{ display: "block", fontSize: "12px", fontWeight: 600, marginBottom: "4px" }}>Quantity *</label>
+                <input type="number" step="any" min="0.01" required style={{ width: "100%", padding: "10px", background: "rgba(0,0,0,0.15)", border: "1px solid var(--border)", borderRadius: "var(--radius-sm)", color: "inherit" }} value={editLogQty} onChange={(e) => setEditLogQty(e.target.value)} />
+              </div>
+              <div>
+                <label style={{ display: "block", fontSize: "12px", fontWeight: 600, marginBottom: "4px" }}>Reference Note</label>
+                <input type="text" placeholder="Direct Stock Entry" style={{ width: "100%", padding: "10px", background: "rgba(0,0,0,0.15)", border: "1px solid var(--border)", borderRadius: "var(--radius-sm)", color: "inherit" }} value={editLogRef} onChange={(e) => setEditLogRef(e.target.value)} />
+              </div>
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", marginTop: "10px" }}>
+                <button type="button" className="btn btn-secondary" onClick={() => setIsEditLogOpen(false)}>Cancel</button>
+                <button type="submit" className="btn btn-primary" style={{ backgroundColor: "var(--accent)", border: "none" }} disabled={isLoading}>{isLoading ? "Updating..." : "Update Entry"}</button>
               </div>
             </form>
           </div>
