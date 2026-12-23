@@ -20,6 +20,9 @@ interface OverviewDashboardProps {
   stats: {
     activeProjects: number;
     pendingTasks: number;
+    myActionWoCount: number;
+    myActionWoLabel: string;
+    pendingWoCounts: Record<string, number>;
     lowStockMaterialsCount: number;
     pendingChangeOrdersCount: number;
     totalBudget: number;
@@ -189,7 +192,7 @@ function KpiCard({
 
 // Activity type badge mapping
 function getActivityIcon(description: string) {
-  if (description.includes("Task")) return "📋";
+  if (description.includes("Task") || description.includes("Work Order")) return "📋";
   if (description.includes("Change Order")) return "💸";
   if (description.includes("Report")) return "📝";
   return "🛠️";
@@ -199,7 +202,10 @@ export default function OverviewDashboard({ stats, charts, currentUser }: Overvi
   const roleConfig = ROLE_CONFIG[currentUser.role] ?? ROLE_CONFIG.OFFICE_ENGINEER;
   const isExecutive = ["SYSTEM_ADMIN", "GENERAL_MANAGER", "DEPUTY_GENERAL_MANAGER", "VP_OF_CONSTRUCTION"].includes(currentUser.role);
   const isPM = currentUser.role === "PROJECT_MANAGER";
-  const isSE = currentUser.role === "OFFICE_ENGINEER";
+  const isOE = currentUser.role === "OFFICE_ENGINEER";
+  const isCE = currentUser.role === "CONSTRUCTION_ENGINEER";
+  const isSE = currentUser.role === "SITE_ENGINEER";
+  const isFieldOnly = isOE || isCE || isSE;
 
   const maxBudget = Math.max(...charts.projectsData.map(p => p.budget), 1);
   const totalProjectBudget = charts.projectsData.reduce((acc, p) => acc + p.budget, 0);
@@ -276,7 +282,15 @@ export default function OverviewDashboard({ stats, charts, currentUser }: Overvi
         />
 
         <KpiCard
-          icon="📋" label={isSE ? "My Open Tasks" : "Pending Tasks"} delay={60}
+          icon="⏳" label={stats.myActionWoLabel} delay={40}
+          value={stats.myActionWoCount}
+          subtext="Work Orders requiring your action"
+          color={stats.myActionWoCount > 0 ? "var(--warning)" : "var(--success)"}
+          link="/dashboard/tasks"
+        />
+
+        <KpiCard
+          icon="📋" label={isFieldOnly ? "Open Work Orders" : "Pending Work Orders"} delay={60}
           value={stats.pendingTasks}
           subtext="Not yet completed"
           color={stats.pendingTasks > 5 ? "var(--warning)" : "var(--success)"}
@@ -314,6 +328,54 @@ export default function OverviewDashboard({ stats, charts, currentUser }: Overvi
           subtext="Weighted across all tasks"
           color={stats.avgProgress >= 70 ? "var(--success)" : stats.avgProgress >= 40 ? "var(--warning)" : "var(--error)"}
         />
+      </section>
+
+      {/* ── Work Order Pipeline Counters ── */}
+      <section className="glass-panel" style={{ padding: "24px" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px", flexWrap: "wrap", gap: "8px" }}>
+          <div>
+            <h4 style={{ fontSize: "16px", fontWeight: 700 }}>Work Order Pipeline Counters</h4>
+            <p style={{ fontSize: "12px", color: "var(--text-secondary)", marginTop: "2px" }}>
+              Live count of Work Orders at each approval stage
+            </p>
+          </div>
+          <Link href="/dashboard/tasks" style={{ fontSize: "12px", color: "var(--accent)", fontWeight: 600, textDecoration: "none" }}>
+            Open Board →
+          </Link>
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", gap: "12px" }}>
+          {[
+            { key: "INITIATED", label: "Initiated (CE)", color: "#6366f1" },
+            { key: "SE_EXECUTION", label: "SE Review", color: "#f59e0b" },
+            { key: "CE_QC_REVIEW", label: "CE Final Check", color: "#3b82f6" },
+            { key: "PM_APPROVAL", label: "PM Approval", color: "#8b5cf6" },
+            { key: "CONSULTANT_REVIEW", label: "Consultant", color: "#14b8a6" },
+            { key: "COMPLETED", label: "Completed", color: "#22c55e" },
+            { key: "REJECTED", label: "Rejected", color: "#ef4444" },
+          ].map(s => (
+            <Link
+              key={s.key}
+              href="/dashboard/tasks"
+              style={{
+                textDecoration: "none",
+                padding: "14px",
+                borderRadius: "var(--radius-sm)",
+                backgroundColor: `${s.color}12`,
+                border: `1px solid ${s.color}33`,
+                display: "flex",
+                flexDirection: "column",
+                gap: "4px",
+              }}
+            >
+              <span style={{ fontSize: "11px", fontWeight: 700, color: s.color, textTransform: "uppercase" }}>
+                {s.label}
+              </span>
+              <span style={{ fontSize: "24px", fontWeight: 800, color: "var(--text-primary)" }}>
+                {stats.pendingWoCounts[s.key] ?? 0}
+              </span>
+            </Link>
+          ))}
+        </div>
       </section>
 
       {/* ── Main Content Grid ── */}
@@ -399,7 +461,7 @@ export default function OverviewDashboard({ stats, charts, currentUser }: Overvi
             {[
               { label: "View My Projects", href: "/dashboard/projects", icon: "📁", show: true },
               { label: "Open Task Board", href: "/dashboard/tasks", icon: "📋", show: true },
-              { label: "Material Inventory", href: "/dashboard/inventory", icon: "📦", show: !isSE },
+              { label: "Material Inventory", href: "/dashboard/inventory", icon: "📦", show: !isOE && !isCE },
               { label: "Reports & Daily Logs", href: "/dashboard/reports", icon: "📝", show: true },
             ].filter(a => a.show).map(action => (
               <Link

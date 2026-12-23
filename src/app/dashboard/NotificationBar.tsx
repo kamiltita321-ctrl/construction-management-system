@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 
 interface Alert {
   id: string;
@@ -8,10 +9,14 @@ interface Alert {
   title: string;
   message: string;
   date: string;
+  link?: string | null;
+  isPersisted?: boolean;
 }
 
 export default function NotificationBar() {
+  const router = useRouter();
   const [alerts, setAlerts] = useState<Alert[]>([]);
+  const [unreadWorkflowCount, setUnreadWorkflowCount] = useState(0);
   const [isOpen, setIsOpen] = useState(false);
 
   const fetchAlerts = async () => {
@@ -19,7 +24,8 @@ export default function NotificationBar() {
       const res = await fetch("/api/notifications");
       const data = await res.json();
       if (res.ok) {
-        setAlerts(data.alerts);
+        setAlerts(data.alerts || []);
+        setUnreadWorkflowCount(data.unreadWorkflowCount || 0);
       }
     } catch (err) {
       console.error(err);
@@ -32,6 +38,48 @@ export default function NotificationBar() {
     const interval = setInterval(fetchAlerts, 30000);
     return () => clearInterval(interval);
   }, []);
+
+  const markAsRead = async (id: string) => {
+    try {
+      const res = await fetch("/api/notifications", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id }),
+      });
+      if (res.ok) {
+        setAlerts((prev) => prev.filter((a) => a.id !== id));
+        setUnreadWorkflowCount((prev) => Math.max(0, prev - 1));
+      }
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const markAllRead = async () => {
+    try {
+      const res = await fetch("/api/notifications", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      if (res.ok) {
+        setAlerts((prev) => prev.filter((a) => !a.isPersisted));
+        setUnreadWorkflowCount(0);
+      }
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const handleAlertClick = async (alert: Alert) => {
+    if (alert.isPersisted) {
+      await markAsRead(alert.id);
+    }
+    if (alert.link) {
+      setIsOpen(false);
+      router.push(alert.link);
+    }
+  };
 
   return (
     <div style={{ position: "relative" }}>
@@ -59,8 +107,9 @@ export default function NotificationBar() {
               backgroundColor: "var(--error)",
               color: "white",
               borderRadius: "50%",
-              width: "16px",
+              minWidth: "16px",
               height: "16px",
+              padding: "0 4px",
               fontSize: "10px",
               display: "flex",
               alignItems: "center",
@@ -80,8 +129,8 @@ export default function NotificationBar() {
             position: "absolute",
             right: 0,
             top: "35px",
-            width: "320px",
-            maxHeight: "400px",
+            width: "360px",
+            maxHeight: "440px",
             overflowY: "auto",
             zIndex: 1000,
             padding: "16px",
@@ -93,9 +142,19 @@ export default function NotificationBar() {
             boxShadow: "0 10px 15px -3px rgba(0, 0, 0, 0.5)",
           }}
         >
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderBottom: "1px solid var(--border)", paddingBottom: "8px" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderBottom: "1px solid var(--border)", paddingBottom: "8px", gap: "8px" }}>
             <span style={{ fontSize: "13px", fontWeight: 700 }}>Workspace Alerts</span>
-            <button onClick={() => setIsOpen(false)} style={{ background: "none", border: "none", color: "var(--text-secondary)", cursor: "pointer", fontSize: "14px" }}>&times;</button>
+            <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+              {unreadWorkflowCount > 0 && (
+                <button
+                  onClick={markAllRead}
+                  style={{ background: "none", border: "none", color: "var(--accent)", cursor: "pointer", fontSize: "11px", fontWeight: 600 }}
+                >
+                  Mark all read
+                </button>
+              )}
+              <button onClick={() => setIsOpen(false)} style={{ background: "none", border: "none", color: "var(--text-secondary)", cursor: "pointer", fontSize: "14px" }}>&times;</button>
+            </div>
           </div>
 
           {alerts.length === 0 ? (
@@ -107,22 +166,43 @@ export default function NotificationBar() {
               {alerts.map((alert) => (
                 <div
                   key={alert.id}
+                  onClick={() => handleAlertClick(alert)}
                   style={{
                     padding: "10px",
                     borderRadius: "var(--radius-sm)",
-                    backgroundColor: "rgba(255, 255, 255, 0.02)",
+                    backgroundColor: alert.isPersisted ? "rgba(59, 130, 246, 0.06)" : "rgba(255, 255, 255, 0.02)",
                     borderLeft: `3px solid ${
-                      alert.type === "URGENT_TASK"
+                      alert.type === "WORKFLOW_NOTIFICATION"
+                        ? "#3b82f6"
+                        : alert.type === "URGENT_TASK"
                         ? "var(--warning)"
                         : alert.type === "INVENTORY_ALERT"
                         ? "var(--error)"
                         : "var(--accent)"
                     }`,
                     fontSize: "12px",
+                    cursor: alert.link ? "pointer" : "default",
                   }}
                 >
-                  <span style={{ display: "block", fontWeight: 700, color: "white" }}>{alert.title}</span>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px" }}>
+                    <span style={{ display: "block", fontWeight: 700, color: "white" }}>{alert.title}</span>
+                    {alert.isPersisted && (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          markAsRead(alert.id);
+                        }}
+                        style={{ background: "none", border: "none", color: "var(--text-muted)", cursor: "pointer", fontSize: "10px", flexShrink: 0 }}
+                        title="Mark as read"
+                      >
+                        ✓
+                      </button>
+                    )}
+                  </div>
                   <p style={{ color: "var(--text-secondary)", marginTop: "2px", lineHeight: "1.4" }}>{alert.message}</p>
+                  <span style={{ display: "block", fontSize: "10px", color: "var(--text-muted)", marginTop: "4px" }}>
+                    {new Date(alert.date).toLocaleString()}
+                  </span>
                 </div>
               ))}
             </div>

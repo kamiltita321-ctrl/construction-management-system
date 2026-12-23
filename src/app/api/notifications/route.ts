@@ -1,122 +1,156 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { verifyApiAuth } from "@/lib/auth-server";
+import { verifyApiAuth, isExecutive } from "@/lib/auth-server";
 import { Role, OrderStatus } from "@prisma/client";
 
-// GET /api/notifications - Get system-wide notification alerts (polling/dynamic alerts)
-export async function GET(req: NextRequest) {
+// GET /api/notifications - Get role-scoped system alerts + persisted workflow notifications
+export async function GET(_req: NextRequest) {
   try {
     const auth = await verifyApiAuth();
     if (!auth.authorized) return auth.response;
 
     const { role, userId } = auth.session;
-    const alerts: Array<{ id: string; type: string; title: string; message: string; date: string }> = [];
+    const isFieldEngineer =
+      role === Role.OFFICE_ENGINEER ||
+      role === Role.CONSTRUCTION_ENGINEER ||
+      role === Role.SITE_ENGINEER;
+    const isExec = isExecutive(role as Role);
 
-    // 1. Check for Project low stock alerts (All Roles except Site Engineer)
-    if (role !== Role.OFFICE_ENGINEER) {
+    const alerts: Array<{
+      id: string;
+      type: string;
+      title: string;
+      message: string;
+      date: string;
+      link?: string | null;
+      isPersisted?: boolean;
+    }> = [];
+
+    // 1. Persisted workflow notifications from DB (highest priority — shown first)
+    const dbNotifications = await prisma.notification.findMany({
+      where: { userId, isRead: false },
+      orderBy: { createdAt: "desc" },
+      take: 30,
+    });
+
+    dbNotifications.forEach((n) => {
+      alerts.push({
+        id: n.id,
+        type: "WORKFLOW_NOTIFICATION",
+        title: n.title,
+        message: n.message,
+        date: n.createdAt.toISOString(),
+        link: n.link,
+        isPersisted: true,
+      });
+    });
+
+    // 2. Low stock alerts (Executives & Project Managers only)
+    if (isExec || role === Role.PROJECT_MANAGER) {
       const lowStockMaterials = await prisma.material.findMany({
         where: {
           stockCount: {
-            lte: prisma.material.fields.minStock
-          }
+            lte: prisma.material.fields.minStock,
+          },
         },
-        select: { name: true, stockCount: true, unit: true }
+        select: { id: true, name: true, stockCount: true, unit: true },
       });
 
-      lowStockMaterials.forEach((m, idx) => {
+      lowStockMaterials.forEach((m) => {
         alerts.push({
-          id: `low-stock-${idx}`,
+          id: `low-stock-${m.id}`,
           type: "INVENTORY_ALERT",
           title: "Low Stock Alert",
           message: `Material "${m.name}" is below safety threshold levels. Current: ${m.stockCount} ${m.unit}`,
-          date: new Date().toISOString()
+          date: new Date().toISOString(),
+          link: "/dashboard/inventory",
+          isPersisted: false,
         });
       });
     }
 
-    // 2. Check for pending Change Orders (Admin, GM, VP, or PM of the project)
-    let pendingCOQuery = undefined;
+    // 3. Pending Change Orders (Executives or PM of the project)
+    let pendingCOQuery: Record<string, unknown> | undefined = undefined;
     if (role === Role.PROJECT_MANAGER) {
       pendingCOQuery = { project: { managerId: userId }, status: OrderStatus.PENDING_APPROVAL };
-    } else if (role !== Role.OFFICE_ENGINEER) {
+    } else if (isExec) {
       pendingCOQuery = { status: OrderStatus.PENDING_APPROVAL };
     }
 
     if (pendingCOQuery) {
       const pendingCOs = await prisma.changeOrder.findMany({
         where: pendingCOQuery,
-        select: { id: true, title: true, estimatedCost: true, project: { select: { name: true } } },
-        orderBy: { createdAt: "desc" }
+        select: {
+          id: true,
+          title: true,
+          estimatedCost: true,
+          projectId: true,
+          project: { select: { name: true } },
+        },
+        orderBy: { createdAt: "desc" },
+        take: 15,
       });
 
-      pendingCOs.forEach(co => {
+      pendingCOs.forEach((co) => {
         alerts.push({
           id: `co-pending-${co.id}`,
           type: "APPROVAL_REQUIRED",
           title: "Change Order Approval Needed",
           message: `Change Order "${co.title}" for project "${co.project.name}" requires review ($${co.estimatedCost}).`,
-          date: new Date().toISOString()
+          date: new Date().toISOString(),
+          link: `/dashboard/projects/${co.projectId}`,
+          isPersisted: false,
         });
       });
     }
 
-    // 3. Check for pending tasks due within 3 days (Assignee or Creator)
+    // 4. Urgent tasks due within 3 days (strictly role-scoped)
     const threeDaysFromNow = new Date();
     threeDaysFromNow.setDate(threeDaysFromNow.getDate() + 3);
 
-    let pendingTasksQuery = undefined;
-    if (role === Role.OFFICE_ENGINEER) {
+    let pendingTasksQuery: Record<string, unknown>;
+    if (isFieldEngineer) {
       pendingTasksQuery = {
-        assigneeId: userId,
+        OR: [{ assigneeId: userId }, { creatorId: userId }],
         status: { not: OrderStatus.COMPLETED },
-        dueDate: { lte: threeDaysFromNow }
+        dueDate: { lte: threeDaysFromNow },
       };
     } else if (role === Role.PROJECT_MANAGER) {
       pendingTasksQuery = {
         project: { managerId: userId },
         status: { not: OrderStatus.COMPLETED },
-        dueDate: { lte: threeDaysFromNow }
+        dueDate: { lte: threeDaysFromNow },
       };
     } else {
       pendingTasksQuery = {
         status: { not: OrderStatus.COMPLETED },
-        dueDate: { lte: threeDaysFromNow }
+        dueDate: { lte: threeDaysFromNow },
       };
     }
 
     const urgentTasks = await prisma.task.findMany({
       where: pendingTasksQuery,
-      select: { id: true, title: true, dueDate: true },
-      orderBy: { dueDate: "asc" }
+      select: { id: true, title: true, dueDate: true, projectId: true },
+      orderBy: { dueDate: "asc" },
+      take: 15,
     });
 
-    urgentTasks.forEach(task => {
+    urgentTasks.forEach((task) => {
       alerts.push({
         id: `task-urgent-${task.id}`,
         type: "URGENT_TASK",
         title: "Upcoming Deadline",
         message: `Task "${task.title}" is due soon (${new Date(task.dueDate).toLocaleDateString()}).`,
-        date: new Date().toISOString()
+        date: new Date().toISOString(),
+        link: `/dashboard/projects/${task.projectId}`,
+        isPersisted: false,
       });
     });
 
-    // 4. Fetch persisted notifications from DB
-    const dbNotifications = await prisma.notification.findMany({
-      where: { userId, isRead: false },
-      orderBy: { createdAt: "desc" }
+    return NextResponse.json({
+      alerts,
+      unreadWorkflowCount: dbNotifications.length,
     });
-
-    dbNotifications.forEach((n: any) => {
-      alerts.push({
-        id: n.id,
-        type: "WORKFLOW_NOTIFICATION",
-        title: n.title,
-        message: n.message,
-        date: n.createdAt.toISOString()
-      });
-    });
-
-    return NextResponse.json({ alerts });
   } catch (error: any) {
     console.error("GET /api/notifications error:", error);
     return NextResponse.json({ error: "Internal server error" }, { status: 500 });
@@ -134,16 +168,14 @@ export async function PATCH(req: NextRequest) {
     const { id } = body;
 
     if (id) {
-      // Mark specific notification as read
       await prisma.notification.updateMany({
         where: { id, userId },
-        data: { isRead: true }
+        data: { isRead: true },
       });
     } else {
-      // Mark all as read
       await prisma.notification.updateMany({
         where: { userId, isRead: false },
-        data: { isRead: true }
+        data: { isRead: true },
       });
     }
 

@@ -888,7 +888,7 @@ export default function ProjectWorkspace({
                     <h4 style={{ fontSize: "16px", fontWeight: 700 }}>Work Orders</h4>
                     <p style={{ fontSize: "13px", color: "var(--text-secondary)", marginTop: "4px" }}>5-stage pipeline: CE → Site Engineer → CE QC → PM Approval → Consultant Review.</p>
                   </div>
-                  {(isCE || isHeadOffice || isPM) && <button onClick={() => setIsTaskModalOpen(true)} className="btn btn-primary" style={{ backgroundColor: "var(--accent)", border: "none" }}>+ New Work Order</button>}
+                  {(isCE) && <button onClick={() => setIsTaskModalOpen(true)} className="btn btn-primary" style={{ backgroundColor: "var(--accent)", border: "none" }}>+ New Work Order</button>}
                 </div>
 
                 {/* Pipeline stages legend */}
@@ -923,11 +923,25 @@ export default function ProjectWorkspace({
                       };
                       const awaitingLabels: Record<string, string> = {
                         INITIATED: "Construction Engineer to submit",
-                        SE_EXECUTION: "Site Engineer to execute & submit",
+                        SE_EXECUTION: "Site Engineer to review & submit back",
                         CE_QC_REVIEW: "Construction Engineer to verify QC",
                         PM_APPROVAL: "Project Manager to approve/reject",
-                        CONSULTANT_REVIEW: "Consultant (PM/Leadership) to accept",
+                        CONSULTANT_REVIEW: "Consultant (Leadership) to accept/reject",
                         COMPLETED: "Work Order Completed",
+                      };
+                      const actionLabels: Record<string, string> = {
+                        CREATE: "Created Work Order",
+                        ADD_COMMENT: "Comment Added",
+                        submit_to_se: "Submitted to Site Engineer",
+                        se_submit_to_ce: "Submitted back to CE",
+                        se_return_to_ce: "Returned to CE",
+                        ce_approve_to_pm: "Final QC Verified → PM",
+                        ce_return_to_se: "Returned to Site Engineer",
+                        pm_approve: "Approved by PM → Consultant",
+                        pm_return: "Returned for Correction",
+                        pm_reject: "Rejected by PM",
+                        consultant_accept: "Accepted & Completed by Consultant",
+                        consultant_reject: "Rejected by Consultant → PM",
                       };
                       const sc = stageColors[task.workflowStage] || { bg: "var(--bg-base)", color: "var(--text-secondary)" };
 
@@ -952,6 +966,7 @@ export default function ProjectWorkspace({
                         const data = await res.json();
                         if (res.ok) {
                           setTasks(tasks.map(t => t.id === task.id ? { ...t, ...data.task } : t));
+                          router.refresh();
                         } else {
                           alert(data.error || "Action failed.");
                         }
@@ -969,7 +984,10 @@ export default function ProjectWorkspace({
                         const data = await res.json();
                         if (res.ok) {
                           const updatedComments = [...(task.comments || []), data.comment];
-                          setTasks(tasks.map(t => t.id === task.id ? { ...t, comments: updatedComments } : t));
+                          const updatedHistory = data.historyEntry
+                            ? [data.historyEntry, ...(task.history || [])]
+                            : task.history;
+                          setTasks(tasks.map(t => t.id === task.id ? { ...t, comments: updatedComments, history: updatedHistory } : t));
                           setNewComments({ ...newComments, [task.id]: "" });
                         } else {
                           alert(data.error || "Failed to add comment.");
@@ -984,6 +1002,11 @@ export default function ProjectWorkspace({
                                 <span style={{ padding: "3px 12px", fontSize: "11px", fontWeight: 800, borderRadius: "var(--radius-full)", backgroundColor: sc.bg, color: sc.color, textTransform: "uppercase", letterSpacing: "0.5px" }}>
                                   {stageLabels[task.workflowStage] || task.workflowStage}
                                 </span>
+                                {task.status === "REJECTED" && (
+                                  <span style={{ padding: "3px 10px", fontSize: "10px", fontWeight: 800, borderRadius: "var(--radius-full)", backgroundColor: "rgba(239,68,68,0.15)", color: "var(--error)", textTransform: "uppercase" }}>
+                                    REJECTED
+                                  </span>
+                                )}
                                 <span style={{ fontSize: "12px", color: "var(--text-muted)" }}>
                                   ⏳ {awaitingLabels[task.workflowStage] || "Awaiting action"}
                                 </span>
@@ -1014,32 +1037,32 @@ export default function ProjectWorkspace({
                             </div>
 
                             <div style={{ display: "flex", flexDirection: "column", gap: "8px", minWidth: "180px", flexShrink: 0 }}>
-                              {(isCE || isHeadOffice) && task.workflowStage === "INITIATED" && (
+                              {isCE && task.workflowStage === "INITIATED" && (
                                 <button onClick={() => doAction("submit_to_se")} className="btn btn-primary" style={{ fontSize: "11px", padding: "6px 12px", backgroundColor: "var(--accent)", border: "none" }}>
                                   📤 Submit to Site Engineer
                                 </button>
                               )}
-                              {(isCE || isHeadOffice) && task.workflowStage === "CE_QC_REVIEW" && (
+                              {isCE && task.workflowStage === "CE_QC_REVIEW" && (
                                 <>
                                   <button onClick={() => doAction("ce_approve_to_pm")} className="btn btn-primary" style={{ fontSize: "11px", padding: "6px 12px", backgroundColor: "#22c55e", border: "none" }}>
-                                    ✅ Verify QC & Send to PM
+                                    ✅ Verify QC &amp; Send to PM
                                   </button>
                                   <button onClick={() => doAction("ce_return_to_se")} className="btn btn-secondary" style={{ fontSize: "11px", padding: "6px 12px" }}>
                                     ↩ Return to SE
                                   </button>
                                 </>
                               )}
-                              {(isSE || isHeadOffice) && task.workflowStage === "SE_EXECUTION" && (
+                              {isSE && task.workflowStage === "SE_EXECUTION" && (
                                 <>
                                   <button onClick={() => doAction("se_submit_to_ce")} className="btn btn-primary" style={{ fontSize: "11px", padding: "6px 12px", backgroundColor: "#3b82f6", border: "none" }}>
-                                    📤 Submit for CE QC
+                                    📤 Submit Back to CE
                                   </button>
                                   <button onClick={() => doAction("se_return_to_ce")} className="btn btn-secondary" style={{ fontSize: "11px", padding: "6px 12px" }}>
                                     ↩ Return to CE
                                   </button>
                                 </>
                               )}
-                              {(isPM || isHeadOffice) && task.workflowStage === "PM_APPROVAL" && (
+                              {isPM && currentUser.id === project.manager.id && task.workflowStage === "PM_APPROVAL" && (
                                 <>
                                   <button onClick={() => doAction("pm_approve")} className="btn btn-primary" style={{ fontSize: "11px", padding: "6px 12px", backgroundColor: "#22c55e", border: "none" }}>
                                     ✅ Approve to Consultant
@@ -1052,10 +1075,10 @@ export default function ProjectWorkspace({
                                   </button>
                                 </>
                               )}
-                              {(isHeadOffice || isPM) && task.workflowStage === "CONSULTANT_REVIEW" && (
+                              {isHeadOffice && task.workflowStage === "CONSULTANT_REVIEW" && task.status === "APPROVED" && (
                                 <>
                                   <button onClick={() => doAction("consultant_accept")} className="btn btn-primary" style={{ fontSize: "11px", padding: "6px 12px", backgroundColor: "#14b8a6", border: "none" }}>
-                                    🎉 Consultant Accept & Close
+                                    🎉 Consultant Accept &amp; Close
                                   </button>
                                   <button onClick={() => doAction("consultant_reject")} className="btn btn-secondary" style={{ fontSize: "11px", padding: "6px 12px", borderColor: "var(--error)", color: "var(--error)" }}>
                                     ✖ Reject to PM
@@ -1085,7 +1108,16 @@ export default function ProjectWorkspace({
                                         <span style={{ color: "var(--text-muted)" }}>{new Date(h.createdAt).toLocaleString()}</span>
                                       </div>
                                       <div style={{ color: "white", marginTop: "2px" }}>
-                                        Transitioned: <span style={{ color: "var(--accent)" }}>{stageLabels[h.fromStage] || h.fromStage}</span> → <span style={{ color: "var(--success)" }}>{stageLabels[h.toStage] || h.toStage}</span>
+                                        {h.action === "CREATE" ? (
+                                          <span style={{ color: "#6366f1", fontWeight: 600 }}>Work Order Created</span>
+                                        ) : h.action === "ADD_COMMENT" ? (
+                                          <span style={{ color: "var(--text-secondary)", fontWeight: 600 }}>Comment added at {stageLabels[h.fromStage] || h.fromStage}</span>
+                                        ) : (
+                                          <>
+                                            <strong>{actionLabels[h.action] || h.action}:</strong>{" "}
+                                            <span style={{ color: "var(--accent)" }}>{stageLabels[h.fromStage] || h.fromStage}</span> → <span style={{ color: "var(--success)" }}>{stageLabels[h.toStage] || h.toStage}</span>
+                                          </>
+                                        )}
                                       </div>
                                       {h.note && <div style={{ color: "var(--text-muted)", fontStyle: "italic", marginTop: "2px" }}>Reason/Note: "{h.note}"</div>}
                                     </div>
@@ -1647,10 +1679,12 @@ export default function ProjectWorkspace({
                 <input type="date" style={{ width: "100%", padding: "8px" }} value={taskDueDate} onChange={(e) => setTaskDueDate(e.target.value)} />
               </div>
               <div>
-                <label style={{ display: "block", fontSize: "12px", fontWeight: 600, marginBottom: "4px" }}>Assignee</label>
+                <label style={{ display: "block", fontSize: "12px", fontWeight: 600, marginBottom: "4px" }}>Site Engineer (Optional — auto-assigned on submit)</label>
                 <select style={{ width: "100%", padding: "8px" }} value={taskAssigneeId} onChange={(e) => setTaskAssigneeId(e.target.value)}>
-                  <option value="">Select Crew Member...</option>
-                  {project.engineers.map((eng) => <option key={eng.id} value={eng.id}>{eng.firstName} {eng.lastName}</option>)}
+                  <option value="">Auto-assign project Site Engineer on submit</option>
+                  {project.engineers.filter((eng) => eng.role === "SITE_ENGINEER").map((eng) => (
+                    <option key={eng.id} value={eng.id}>{eng.firstName} {eng.lastName}</option>
+                  ))}
                 </select>
               </div>
               {taskFormError && (

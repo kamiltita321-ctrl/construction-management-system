@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 
 interface User {
   id: string;
@@ -22,6 +23,7 @@ interface Task {
   description: string | null;
   dueDate: string;
   status: string;
+  workflowStage: string;
   type: string;
   progress: number;
   projectId: string;
@@ -85,39 +87,13 @@ export default function TasksDashboard({
 
   const [isLoading, setIsLoading] = useState(false);
 
-  const isSE = currentUser.role === "OFFICE_ENGINEER";
+  const isCE = currentUser.role === "CONSTRUCTION_ENGINEER";
+  const isSE = currentUser.role === "SITE_ENGINEER";
+  const isOE = currentUser.role === "OFFICE_ENGINEER";
   const isPM = currentUser.role === "PROJECT_MANAGER";
   const isGMorDGM = currentUser.role === "GENERAL_MANAGER" || currentUser.role === "DEPUTY_GENERAL_MANAGER";
-  const canCreate = currentUser.role === "SYSTEM_ADMIN" || currentUser.role === "VP_OF_CONSTRUCTION" || isPM;
-
-  // Task Status updates
-  const handleTaskStatusChange = async (taskId: string, newStatus: string, currentProgress: number) => {
-    let finalProgress = currentProgress;
-    if (newStatus === "COMPLETED") {
-      finalProgress = 100;
-    } else if (newStatus === "APPROVED" && currentProgress === 100) {
-      finalProgress = 0;
-    }
-
-    try {
-      const res = await fetch(`/api/tasks/${taskId}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: newStatus, progress: finalProgress }),
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        setTasks(tasks.map((t) => (t.id === taskId ? { ...t, status: data.task.status, progress: data.task.progress } : t)));
-        router.refresh();
-      } else {
-        const err = await res.json();
-        alert(err.error || "Failed to update task status.");
-      }
-    } catch (error) {
-      console.error(error);
-    }
-  };
+  const canCreate = isCE; // Strict spec: Only Construction Engineer can create Work Orders
+  const canCreateCO = currentUser.role === "SYSTEM_ADMIN" || currentUser.role === "VP_OF_CONSTRUCTION" || isPM || isCE;
 
   const handleTaskProgressChange = async (taskId: string, newProgress: number) => {
     try {
@@ -239,12 +215,14 @@ export default function TasksDashboard({
     }
   };
 
-  // Columns for Kanban Board
+  // Columns for Work Order Pipeline Board
   const COLUMNS = [
-    { id: "DRAFT", title: "Draft / Backlog", bg: "rgba(255,255,255,0.01)" },
-    { id: "APPROVED", title: "Assigned / Ready", bg: "rgba(59, 130, 246, 0.02)" },
-    { id: "IN_PROGRESS", title: "In Progress", bg: "rgba(234, 179, 8, 0.02)" },
-    { id: "COMPLETED", title: "Ready for Inspection", bg: "rgba(34, 197, 94, 0.02)" },
+    { id: "INITIATED", title: "Initiated (CE)", bg: "rgba(99, 102, 241, 0.04)" },
+    { id: "SE_EXECUTION", title: "SE Review", bg: "rgba(245, 158, 11, 0.04)" },
+    { id: "CE_QC_REVIEW", title: "CE Final Check", bg: "rgba(59, 130, 246, 0.04)" },
+    { id: "PM_APPROVAL", title: "PM Approval", bg: "rgba(139, 92, 246, 0.04)" },
+    { id: "CONSULTANT_REVIEW", title: "Consultant Review", bg: "rgba(20, 184, 166, 0.04)" },
+    { id: "COMPLETED", title: "Completed", bg: "rgba(34, 197, 94, 0.04)" },
   ];
 
   return (
@@ -304,7 +282,7 @@ export default function TasksDashboard({
             }}
           >
             {COLUMNS.map((col) => {
-              const colTasks = tasks.filter((t) => t.status === col.id);
+              const colTasks = tasks.filter((t) => (t.workflowStage || "INITIATED") === col.id);
               return (
                 <div
                   key={col.id}
@@ -408,7 +386,7 @@ export default function TasksDashboard({
                         </div>
 
                         {/* Progress Bar / Toggle controls */}
-                        {task.status !== "DRAFT" && (
+                        {task.workflowStage === "SE_EXECUTION" && (
                           <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                             <div style={{ display: "flex", justifyContent: "space-between", fontSize: "10px", fontWeight: 700 }}>
                               <span>Progress</span>
@@ -417,41 +395,27 @@ export default function TasksDashboard({
                             <input
                               type="range"
                               min="0"
-                              max="100"
+                              max="99"
                               step="5"
                               value={task.progress}
                               onChange={(e) => handleTaskProgressChange(task.id, parseInt(e.target.value))}
-                              disabled={isSE && task.assigneeId !== currentUser.id}
+                              disabled={(!isSE && !isOE) || (isSE && task.assigneeId !== currentUser.id)}
                               style={{ width: "100%", height: "4px", accentColor: "var(--accent)", cursor: "pointer" }}
                             />
                           </div>
                         )}
 
-                        {/* Status Mover Dropdown */}
-                        <div style={{ display: "flex", gap: "6px", marginTop: "4px" }}>
-                          <select
-                            style={{
-                              flex: 1,
-                              padding: "4px 8px",
-                              fontSize: "11px",
-                              background: "rgba(0, 0, 0, 0.2)",
-                              border: "1px solid var(--border)",
-                              borderRadius: "var(--radius-sm)",
-                              color: "inherit",
-                            }}
-                            value={task.status}
-                            onChange={(e) => handleTaskStatusChange(task.id, e.target.value, task.progress)}
+                        {/* Status badge & link to project workspace for strict pipeline actions */}
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px", marginTop: "4px" }}>
+                          <span style={{ fontSize: "10px", fontWeight: 700, color: task.status === "REJECTED" ? "var(--error)" : "var(--text-muted)", textTransform: "uppercase" }}>
+                            {task.status.replace(/_/g, " ")}
+                          </span>
+                          <Link
+                            href={`/dashboard/projects/${task.projectId}`}
+                            style={{ fontSize: "11px", fontWeight: 700, color: "var(--accent)", textDecoration: "none" }}
                           >
-                            {COLUMNS.map((col) => {
-                              // Restrictions: Office Engineer can only set to IN_PROGRESS or COMPLETED
-                              const disabled = isSE && col.id !== "IN_PROGRESS" && col.id !== "COMPLETED";
-                              return (
-                                <option key={col.id} value={col.id} disabled={disabled}>
-                                  Move to: {col.id.replace(/_/g, " ")}
-                                </option>
-                              );
-                            })}
-                          </select>
+                            Review in Project →
+                          </Link>
                         </div>
                       </div>
                     ))}
@@ -473,7 +437,7 @@ export default function TasksDashboard({
                 Request additional budgets or outline deviations from design structures.
               </p>
             </div>
-            {canCreate && (
+            {canCreateCO && (
               <button className="btn btn-primary" onClick={() => setIsCOModalOpen(true)}>
                 ➕ Request Change Order
               </button>
@@ -609,9 +573,9 @@ export default function TasksDashboard({
                 <textarea placeholder="Scope of works..." rows={2} style={{ width: "100%", padding: "10px", border: "1px solid var(--border)", borderRadius: "var(--radius-sm)", fontFamily: "inherit" }} value={taskDesc} onChange={(e) => setTaskDesc(e.target.value)} />
               </div>
               <div>
-                <label style={{ display: "block", fontSize: "12px", fontWeight: 600, marginBottom: "4px" }}>Assignee (Office Engineer)</label>
+                <label style={{ display: "block", fontSize: "12px", fontWeight: 600, marginBottom: "4px" }}>Site Engineer (Optional — auto-assigned on submit)</label>
                 <select style={{ width: "100%", padding: "10px", border: "1px solid var(--border)", borderRadius: "var(--radius-sm)" }} value={taskAssigneeId} onChange={(e) => setTaskAssigneeId(e.target.value)}>
-                  <option value="">Unassigned</option>
+                  <option value="">Auto-assign on submit</option>
                   {engineers.map((eng) => <option key={eng.id} value={eng.id}>{eng.firstName} {eng.lastName}</option>)}
                 </select>
               </div>

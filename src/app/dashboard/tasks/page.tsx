@@ -7,14 +7,21 @@ export default async function TasksPage() {
   const session = await requireAuth();
   const { role, userId } = session;
 
+  const isFieldEngineer =
+    role === Role.OFFICE_ENGINEER ||
+    role === Role.CONSTRUCTION_ENGINEER ||
+    role === Role.SITE_ENGINEER;
+
   // 1. Fetch Work Orders (Tasks) matching permissions
   let tasks;
-  if (role === Role.OFFICE_ENGINEER) {
+  if (isFieldEngineer) {
     tasks = await prisma.task.findMany({
       where: {
-        project: {
-          engineers: { some: { id: userId } }
-        }
+        OR: [
+          { project: { engineers: { some: { id: userId } } } },
+          { creatorId: userId },
+          { assigneeId: userId },
+        ],
       },
       include: {
         project: { select: { name: true, code: true } },
@@ -25,7 +32,7 @@ export default async function TasksPage() {
   } else if (role === Role.PROJECT_MANAGER) {
     tasks = await prisma.task.findMany({
       where: {
-        project: { managerId: userId }
+        project: { managerId: userId },
       },
       include: {
         project: { select: { name: true, code: true } },
@@ -45,12 +52,13 @@ export default async function TasksPage() {
 
   // 2. Fetch Change Orders matching permissions
   let changeOrders;
-  if (role === Role.OFFICE_ENGINEER) {
+  if (isFieldEngineer) {
     changeOrders = await prisma.changeOrder.findMany({
       where: {
-        project: {
-          engineers: { some: { id: userId } }
-        }
+        OR: [
+          { project: { engineers: { some: { id: userId } } } },
+          { requesterId: userId },
+        ],
       },
       include: {
         project: { select: { name: true, code: true } },
@@ -65,7 +73,7 @@ export default async function TasksPage() {
         OR: [
           { requesterId: userId },
           { project: { managerId: userId } },
-        ]
+        ],
       },
       include: {
         project: { select: { name: true, code: true } },
@@ -103,9 +111,9 @@ export default async function TasksPage() {
     });
   }
 
-  // 4. Fetch site engineers list for assignments
+  // 4. Fetch Site Engineers list for Work Order assignment
   const engineers = await prisma.user.findMany({
-    where: { role: Role.OFFICE_ENGINEER, isActive: true },
+    where: { role: Role.SITE_ENGINEER, isActive: true },
     select: { id: true, firstName: true, lastName: true, role: true },
   });
 
@@ -116,6 +124,7 @@ export default async function TasksPage() {
     description: t.description,
     dueDate: t.dueDate.toISOString().split("T")[0],
     status: t.status,
+    workflowStage: t.workflowStage,
     type: t.type,
     progress: t.progress,
     projectId: t.projectId,
