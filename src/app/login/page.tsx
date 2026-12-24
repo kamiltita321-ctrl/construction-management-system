@@ -41,8 +41,8 @@ export default function LoginPage() {
         throw new Error(data.error || "Failed to log in.");
       }
 
-      // Login successful, redirect to dashboard
-      router.push("/dashboard");
+      // Redirect based on role and database project assignments
+      router.push(data.redirectTo || "/my-projects");
       router.refresh();
     } catch (err: any) {
       setError(err.message || "Something went wrong.");

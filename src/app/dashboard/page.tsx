@@ -1,4 +1,11 @@
-import { requireAuth, buildProjectScopeWhere, buildChildProjectScopeWhere } from "@/lib/auth-server";
+import { redirect } from "next/navigation";
+import {
+  requireAuth,
+  isExecutiveOversightRole,
+  getLandingPathForUser,
+  buildProjectScopeWhere,
+  buildChildProjectScopeWhere,
+} from "@/lib/auth-server";
 import { prisma } from "@/lib/db";
 import { Role, ProjectStatus, OrderStatus } from "@prisma/client";
 import OverviewDashboard from "./OverviewDashboard";
@@ -6,6 +13,12 @@ import OverviewDashboard from "./OverviewDashboard";
 export default async function DashboardPage() {
   const session = await requireAuth();
   const { role, userId } = session;
+
+  // Strictly block non-executive roles from company-wide /dashboard
+  if (!isExecutiveOversightRole(role)) {
+    const landing = await getLandingPathForUser(userId, role);
+    redirect(landing);
+  }
 
   const isFieldEngineer =
     role === Role.OFFICE_ENGINEER ||
@@ -34,7 +47,15 @@ export default async function DashboardPage() {
     const avgProgress = tasks.length > 0
       ? Math.round(tasks.reduce((acc, t) => acc + t.progress, 0) / tasks.length)
       : 0;
-    return { name: p.name, budget: p.budget, status: p.status, progress: avgProgress };
+    return {
+      id: p.id,
+      code: p.code,
+      name: p.name,
+      location: p.location,
+      budget: p.budget,
+      status: p.status,
+      progress: avgProgress,
+    };
   });
 
   // 3. Pending tasks count & stage counters (strict project isolation)

@@ -12,6 +12,7 @@ interface NavLinkItem {
 
 const NAV_ITEMS: NavLinkItem[] = [
   { name: "Overview", href: "/dashboard", icon: "📊" },
+  { name: "My Projects", href: "/my-projects", icon: "🏠" },
   { name: "Projects", href: "/dashboard/projects", icon: "📁" },
   { name: "Tasks", href: "/dashboard/tasks", icon: "📋" },
   { name: "Inventory", href: "/dashboard/inventory", icon: "📦" },
@@ -22,20 +23,21 @@ const NAV_ITEMS: NavLinkItem[] = [
 export default function NavLinks({ role }: { role: string }) {
   const pathname = usePathname();
 
+  const isExec =
+    role === "GENERAL_MANAGER" ||
+    role === "DEPUTY_GENERAL_MANAGER" ||
+    role === "VP_OF_CONSTRUCTION";
+
   // Filter items based on role:
-  // - OFFICE_ENGINEER: hide Inventory (project-scoped only via workspace)
-  // - CONSTRUCTION_ENGINEER: hide Inventory global view
+  // - Overview (/dashboard) and Company (/dashboard/settings): GM, DGM, VP only
+  // - My Projects (/my-projects): non-executive roles
+  // - OFFICE_ENGINEER / CONSTRUCTION_ENGINEER: hide global Inventory
   // - Admin tab: SYSTEM_ADMIN only
   const filteredItems = NAV_ITEMS.filter((item) => {
+    if (item.name === "Overview" && !isExec) return false;
+    if (item.name === "My Projects" && isExec) return false;
     if (item.name === "Inventory" && (role === "OFFICE_ENGINEER" || role === "CONSTRUCTION_ENGINEER")) return false;
-    if (
-      item.name === "Company" &&
-      role !== "GENERAL_MANAGER" &&
-      role !== "DEPUTY_GENERAL_MANAGER" &&
-      role !== "VP_OF_CONSTRUCTION"
-    ) {
-      return false;
-    }
+    if (item.name === "Company" && !isExec) return false;
     if (item.name === "Admin" && role !== "SYSTEM_ADMIN") return false;
     return true;
   });

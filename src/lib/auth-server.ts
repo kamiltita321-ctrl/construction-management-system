@@ -2,6 +2,22 @@ import { getSession } from "./session";
 import { redirect } from "next/navigation";
 import { Role } from "@prisma/client";
 import { prisma } from "./db";
+import {
+  EXECUTIVE_OVERSIGHT_ROLES,
+  getRolePermissions,
+  isExecutiveOversightRole,
+  canRoleApprove,
+  canRoleEdit,
+  resolveLandingPath,
+} from "./rbac";
+
+export {
+  getRolePermissions,
+  isExecutiveOversightRole,
+  canRoleApprove,
+  canRoleEdit,
+  resolveLandingPath,
+};
 
 /**
  * Guards Server Components and Layouts.
@@ -59,11 +75,7 @@ export async function verifyApiAuth(allowedRoles?: Role[]) {
  * Roles exempt from per-project isolation (cross-project executive oversight):
  * General Manager, Deputy General Manager, and VP of Construction ONLY.
  */
-export const GLOBAL_PROJECT_ROLES: Role[] = [
-  Role.GENERAL_MANAGER,
-  Role.DEPUTY_GENERAL_MANAGER,
-  Role.VP_OF_CONSTRUCTION,
-];
+export const GLOBAL_PROJECT_ROLES: Role[] = [...EXECUTIVE_OVERSIGHT_ROLES];
 
 /** Head Office leadership roles — full system access (includes SYSTEM_ADMIN) */
 export const EXECUTIVE_ROLES: Role[] = [
@@ -72,7 +84,56 @@ export const EXECUTIVE_ROLES: Role[] = [
 ];
 
 export function hasGlobalProjectAccess(role: string): boolean {
-  return GLOBAL_PROJECT_ROLES.includes(role as Role);
+  return getRolePermissions(role).canViewAllProjects;
+}
+
+/**
+ * Queries the database for the projects explicitly assigned to `userId`
+ * (via Project.managerId or Project.engineers relation).
+ */
+export async function getAssignedProjectsForUser(userId: string) {
+  return prisma.project.findMany({
+    where: {
+      OR: [
+        { managerId: userId },
+        { engineers: { some: { id: userId } } },
+      ],
+    },
+    select: {
+      id: true,
+      name: true,
+      code: true,
+      location: true,
+      status: true,
+      category: true,
+      startDate: true,
+      endDate: true,
+      manager: {
+        select: { firstName: true, lastName: true },
+      },
+    },
+    orderBy: { updatedAt: "desc" },
+  });
+}
+
+/**
+ * Server helper returning the post-login landing path from live DB assignments.
+ */
+export async function getLandingPathForUser(userId: string, role: string): Promise<string> {
+  if (isExecutiveOversightRole(role)) {
+    return "/dashboard";
+  }
+  const assigned = await prisma.project.findMany({
+    where: {
+      OR: [
+        { managerId: userId },
+        { engineers: { some: { id: userId } } },
+      ],
+    },
+    select: { id: true },
+    take: 2,
+  });
+  return resolveLandingPath(role, assigned.map((p) => p.id));
 }
 
 /**

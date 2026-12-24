@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { verifyPassword } from "@/lib/auth-utils";
 import { setSession } from "@/lib/session";
+import { getLandingPathForUser } from "@/lib/auth-server";
 
 export async function POST(req: NextRequest) {
   try {
@@ -45,8 +46,11 @@ export async function POST(req: NextRequest) {
       lastName: user.lastName,
     });
 
-    // Return user info (except password hash)
+    const redirectTo = await getLandingPathForUser(user.id, user.role);
+
+    // Return user info (except password hash) plus role/assignment landing path
     return NextResponse.json({
+      redirectTo,
       user: {
         id: user.id,
         email: user.email,

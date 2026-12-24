@@ -4,6 +4,9 @@ import { useState, useEffect } from "react";
 import Link from "next/link";
 
 interface ProjectData {
+  id?: string;
+  code?: string;
+  location?: string;
   name: string;
   budget: number;
   status: string;
@@ -484,6 +487,53 @@ export default function OverviewDashboard({ stats, charts, currentUser }: Overvi
           </div>
         </div>
       </section>
+
+      {/* ── Company Projects Directory (click into project sub-dashboard) ── */}
+      {charts.projectsData.length > 0 && (
+        <section className="glass-panel" style={{ padding: "24px" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px" }}>
+            <h4 style={{ fontSize: "16px", fontWeight: 700, margin: 0 }}>All Company Projects</h4>
+            <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>Click any project to open its sub-dashboard</span>
+          </div>
+          <div style={{ overflowX: "auto" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px" }}>
+              <thead>
+                <tr style={{ textAlign: "left", borderBottom: "1px solid var(--border)", color: "var(--text-muted)", fontSize: "11px", textTransform: "uppercase" }}>
+                  <th style={{ padding: "8px 10px" }}>Code</th>
+                  <th style={{ padding: "8px 10px" }}>Project Name</th>
+                  <th style={{ padding: "8px 10px" }}>Location</th>
+                  <th style={{ padding: "8px 10px" }}>Status</th>
+                  <th style={{ padding: "8px 10px" }}>Budget</th>
+                  <th style={{ padding: "8px 10px" }}>Progress</th>
+                  <th style={{ padding: "8px 10px" }}></th>
+                </tr>
+              </thead>
+              <tbody>
+                {charts.projectsData.map((p, idx) => (
+                  <tr key={p.id || `${p.name}-${idx}`} style={{ borderBottom: "1px solid var(--border)" }}>
+                    <td style={{ padding: "10px", fontWeight: 700, color: "var(--accent)" }}>{p.code || "—"}</td>
+                    <td style={{ padding: "10px", fontWeight: 600 }}>{p.name}</td>
+                    <td style={{ padding: "10px", color: "var(--text-secondary)" }}>{p.location || "—"}</td>
+                    <td style={{ padding: "10px" }}>{p.status.replace(/_/g, " ")}</td>
+                    <td style={{ padding: "10px" }}>${p.budget.toLocaleString()}</td>
+                    <td style={{ padding: "10px", fontWeight: 700 }}>{p.progress ?? 0}%</td>
+                    <td style={{ padding: "10px", textAlign: "right" }}>
+                      {p.id && (
+                        <Link
+                          href={`/projects/${p.id}/dashboard`}
+                          style={{ color: "var(--accent)", fontWeight: 600, fontSize: "12px", textDecoration: "none", whiteSpace: "nowrap" }}
+                        >
+                          Open Dashboard →
+                        </Link>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       {/* ── Recent Activity Log ── */}
       <section className="glass-panel" style={{ padding: "28px" }}>
