@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { ExportHeader, ExportFooter } from "@/components/ExportHeaderFooter";
+import type { ExportMetadata } from "@/lib/export-formatters";
 
 interface SummaryReport {
   id: string;
@@ -35,6 +37,7 @@ export default function SummaryDashboard({
   const [summaries, setSummaries] = useState<SummaryReport[]>(initialSummaries);
   const [isCompileOpen, setIsCompileOpen] = useState(false);
   const [selectedSummary, setSelectedSummary] = useState<any | null>(null);
+  const [exportMeta, setExportMeta] = useState<ExportMetadata | null>(null);
 
   // Compile Form State
   const [title, setTitle] = useState("");
@@ -55,6 +58,25 @@ export default function SummaryDashboard({
       const data = await res.json();
       if (res.ok) {
         setSelectedSummary(data);
+        setExportMeta(null);
+        const s = data.summary;
+        if (s?.projectId) {
+          const period = `${new Date(s.startDate).toLocaleDateString()} to ${new Date(s.endDate).toLocaleDateString()}`;
+          const params = new URLSearchParams({
+            projectId: s.projectId,
+            title: `${s.reportType || "SUMMARY"} Summary Report`,
+            ref: `SR-${String(s.id).slice(-8).toUpperCase()}`,
+            status: s.reportType || "COMPILED",
+            period,
+            includeSignatures: "true",
+          });
+          fetch(`/api/export-metadata?${params.toString()}`)
+            .then((r) => (r.ok ? r.json() : null))
+            .then((m) => {
+              if (m?.metadata) setExportMeta(m.metadata);
+            })
+            .catch(() => {});
+        }
       }
     } catch (err) {
       console.error(err);
@@ -296,10 +318,20 @@ export default function SummaryDashboard({
                 </span>
               </div>
               <div style={{ display: "flex", gap: "8px" }}>
-                <button onClick={() => window.print()} className="btn btn-secondary" style={{ padding: "6px 12px", fontSize: "12px" }}>🖨️ Print / PDF</button>
-                <button style={{ background: "none", border: "none", fontSize: "20px", cursor: "pointer", color: "var(--text-secondary)" }} onClick={() => setSelectedSummary(null)}>&times;</button>
+                <button
+                  onClick={() => window.print()}
+                  disabled={!exportMeta}
+                  title={!exportMeta ? "Loading verified export metadata..." : "Print / Save as PDF"}
+                  className="btn btn-secondary"
+                  style={{ padding: "6px 12px", fontSize: "12px" }}
+                >
+                  🖨️ Print / PDF
+                </button>
+                <button style={{ background: "none", border: "none", fontSize: "20px", cursor: "pointer", color: "var(--text-secondary)" }} onClick={() => { setSelectedSummary(null); setExportMeta(null); }}>&times;</button>
               </div>
             </div>
+
+            {exportMeta && <ExportHeader metadata={exportMeta} />}
 
             <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
               {/* PM commentary notes */}
@@ -359,6 +391,16 @@ export default function SummaryDashboard({
                 </div>
               )}
             </div>
+            {exportMeta && (
+              <ExportFooter
+                metadata={exportMeta}
+                signaturePlaceholders={[
+                  { role: "Compiled By", name: `${selectedSummary.summary.compiler?.firstName ?? ""} ${selectedSummary.summary.compiler?.lastName ?? ""}`.trim() },
+                  { role: "Project Manager" },
+                  { role: "Executive / Client" },
+                ]}
+              />
+            )}
           </div>
         </div>
       )}

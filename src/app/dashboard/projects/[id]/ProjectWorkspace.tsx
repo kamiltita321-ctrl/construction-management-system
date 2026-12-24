@@ -8,6 +8,12 @@ import ReportsDashboard from "../../reports/ReportsDashboard";
 import SummaryDashboard from "../../reports/SummaryDashboard";
 import ScheduleUploader from "./ScheduleUploader";
 import EditProjectPanel from "./EditProjectPanel";
+import {
+  buildPrintHeaderHtml,
+  buildPrintFooterHtml,
+  getExportPrintStyles,
+  type ExportMetadata,
+} from "@/lib/export-formatters";
 
 interface User {
   id: string;
@@ -1472,7 +1478,22 @@ export default function ProjectWorkspace({
                       const canDeleteThisTask =
                         canEditThisTask && task.status === "DRAFT";
 
-                      const handleWOPrint = () => {
+                      const handleWOPrint = async () => {
+                        const refCode = `WO-${task.id.slice(-8).toUpperCase()}`;
+                        const metaParams = new URLSearchParams({
+                          projectId: project.id,
+                          title: "Work Order Form",
+                          ref: refCode,
+                          status: `${task.status.replace(/_/g, " ")} (${stageLabels[task.workflowStage] || task.workflowStage})`,
+                        });
+                        const metaRes = await fetch(`/api/export-metadata?${metaParams.toString()}`);
+                        if (!metaRes.ok) {
+                          const err = await metaRes.json().catch(() => ({}));
+                          alert(err.error || "Not authorized to export this Work Order.");
+                          return;
+                        }
+                        const { metadata } = (await metaRes.json()) as { metadata: ExportMetadata };
+
                         const win = window.open("", "_blank");
                         if (!win) {
                           alert("Pop-up blocked. Please allow pop-ups to print this Work Order.");
@@ -1545,9 +1566,8 @@ export default function ProjectWorkspace({
                         win.document.write(`<!DOCTYPE html><html><head>
                           <title>Work Order — ${escapeHtml(task.title)}</title>
                           <style>
-                            body{font-family:Arial,sans-serif;max-width:860px;margin:32px auto;color:#111;padding:0 16px}
-                            .hdr{display:flex;justify-content:space-between;align-items:center;border-bottom:3px solid #111;padding-bottom:14px;margin-bottom:20px}
-                            .logo{font-size:20px;font-weight:900}
+                            ${getExportPrintStyles()}
+                            body{font-family:Arial,sans-serif;max-width:860px;margin:24px auto;color:#111;padding:0 16px}
                             table{width:100%;border-collapse:collapse;margin-top:12px}
                             td{padding:8px 12px;border:1px solid #ccc;font-size:12px;text-align:left;vertical-align:top}
                             .kv td:first-child{font-weight:700;background:#f5f5f5;width:190px}
@@ -1565,17 +1585,9 @@ export default function ProjectWorkspace({
                             .sig-name{font-size:11px;font-weight:700;color:#111}
                             .sig-meta{font-size:9px;color:#475569;text-transform:uppercase;margin-top:1px}
                             .sig-date{font-size:9px;color:#64748b;margin-top:2px}
-                            .ftr{margin-top:36px;padding-top:10px;border-top:1px solid #ccc;font-size:10px;color:#666;display:flex;justify-content:space-between}
                             @media print{body{margin:10px auto;-webkit-print-color-adjust:exact;print-color-adjust:exact}}
                           </style></head><body>
-                          <div class="hdr">
-                            <div class="logo">🏗️ Construction Management System</div>
-                            <div style="text-align:right;font-size:11px;color:#555">
-                              <strong>WORK ORDER FORM</strong><br/>
-                              Ref: WO-${escapeHtml(task.id.slice(-8).toUpperCase())}<br/>
-                              Printed: ${escapeHtml(new Date().toLocaleString())}
-                            </div>
-                          </div>
+                          ${buildPrintHeaderHtml(metadata)}
                           <h2 style="margin:0 0 8px;font-size:18px">${escapeHtml(task.title)}</h2>
                           <table class="kv">
                             <tr><td>Project</td><td>${escapeHtml(project.name)} (${escapeHtml(project.code)})</td></tr>
@@ -1596,10 +1608,7 @@ export default function ProjectWorkspace({
                               ${buildSigBlock("Consultant", "ACCEPTED", consultantEntry)}
                             </div>
                           </div>
-                          <div class="ftr">
-                            <span>CMS Enterprise · Official Work Order Document</span>
-                            <span>${escapeHtml(project.code)} · WO-${escapeHtml(task.id.slice(-8).toUpperCase())}</span>
-                          </div>
+                          ${buildPrintFooterHtml(metadata)}
                           </body></html>`);
                         win.document.close();
                         win.focus();
@@ -1981,7 +1990,22 @@ export default function ProjectWorkspace({
                         }
                       };
 
-                      const handleCOPrint = () => {
+                      const handleCOPrint = async () => {
+                        const refCode = `CO-${co.id.slice(-8).toUpperCase()}`;
+                        const metaParams = new URLSearchParams({
+                          projectId: project.id,
+                          title: "Change Order Form",
+                          ref: refCode,
+                          status: `${co.status.replace(/_/g, " ")} (${coStageLabels[co.workflowStage] || co.workflowStage})`,
+                        });
+                        const metaRes = await fetch(`/api/export-metadata?${metaParams.toString()}`);
+                        if (!metaRes.ok) {
+                          const err = await metaRes.json().catch(() => ({}));
+                          alert(err.error || "Not authorized to export this Change Order.");
+                          return;
+                        }
+                        const { metadata } = (await metaRes.json()) as { metadata: ExportMetadata };
+
                         const win = window.open("", "_blank");
                         if (!win) {
                           alert("Pop-up blocked. Please allow pop-ups to print this Change Order.");
@@ -2066,9 +2090,8 @@ export default function ProjectWorkspace({
                         win.document.write(`<!DOCTYPE html><html><head>
                           <title>Change Order — ${escapeHtml(co.title)}</title>
                           <style>
-                            body{font-family:Arial,sans-serif;max-width:860px;margin:32px auto;color:#111;padding:0 16px}
-                            .hdr{display:flex;justify-content:space-between;align-items:center;border-bottom:3px solid #111;padding-bottom:14px;margin-bottom:20px}
-                            .logo{font-size:20px;font-weight:900}
+                            ${getExportPrintStyles()}
+                            body{font-family:Arial,sans-serif;max-width:860px;margin:24px auto;color:#111;padding:0 16px}
                             table{width:100%;border-collapse:collapse;margin-top:12px}
                             th,td{padding:7px 10px;border:1px solid #ccc;font-size:12px;text-align:left;vertical-align:top}
                             th{background:#f0f0f0;font-weight:700}
@@ -2089,17 +2112,9 @@ export default function ProjectWorkspace({
                             .sig-name{font-size:11px;font-weight:700;color:#111}
                             .sig-meta{font-size:9px;color:#475569;text-transform:uppercase;margin-top:1px}
                             .sig-date{font-size:9px;color:#64748b;margin-top:2px}
-                            .ftr{margin-top:30px;padding-top:10px;border-top:1px solid #ccc;font-size:10px;color:#666;display:flex;justify-content:space-between}
                             @media print{body{margin:10px auto;-webkit-print-color-adjust:exact;print-color-adjust:exact}}
                           </style></head><body>
-                          <div class="hdr">
-                            <div class="logo">🏗️ Construction Management System</div>
-                            <div style="text-align:right;font-size:11px;color:#555">
-                              <strong>CHANGE ORDER FORM</strong><br/>
-                              Ref: CO-${escapeHtml(co.id.slice(-8).toUpperCase())}<br/>
-                              Printed: ${escapeHtml(new Date().toLocaleString())}
-                            </div>
-                          </div>
+                          ${buildPrintHeaderHtml(metadata)}
                           <h2 style="margin:0 0 8px;font-size:18px">${escapeHtml(co.title)}</h2>
                           <table class="kv">
                             <tr><td>Project</td><td>${escapeHtml(project.name)} (${escapeHtml(project.code)})</td></tr>
@@ -2128,10 +2143,7 @@ export default function ProjectWorkspace({
                               ${buildSigBlock("Consultant", "ACCEPTED", consultantEntry)}
                             </div>
                           </div>
-                          <div class="ftr">
-                            <span>CMS Enterprise · Official Change Order Record (Digitally Verified)</span>
-                            <span>${escapeHtml(project.code)} · CO-${escapeHtml(co.id.slice(-8).toUpperCase())}</span>
-                          </div>
+                          ${buildPrintFooterHtml(metadata)}
                           </body></html>`);
                         win.document.close();
                         win.focus();

@@ -66,12 +66,26 @@ model User {
   procurementApprovals  ProcurementRequest[] @relation("ProcurementApprover")
 }
 
+model Company {
+  id                  String    @id @default(uuid())
+  name                String
+  logoUrl             String?
+  address             String?
+  confidentialityNote String?   @db.Text
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+  projects            Project[]
+}
+
 model Project {
   id          String        @id @default(uuid())
   name        String
   code        String        @unique
   description String?       @db.Text
   location    String
+  clientName  String?
+  companyId   String?
+  company     Company?      @relation(fields: [companyId], references: [id], onDelete: SetNull)
   startDate   DateTime
   endDate     DateTime?
   status      ProjectStatus @default(PLANNING)
