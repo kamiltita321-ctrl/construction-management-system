@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { verifyApiAuth } from "@/lib/auth-server";
+import { verifyApiAuth, requireProjectAccess } from "@/lib/auth-server";
 import { Role } from "@prisma/client";
 
 // GET /api/reports/summaries/[id] - Fetch single summary details and dynamic aggregated items for viewing/exporting
@@ -29,6 +29,9 @@ export async function GET(
     if (!summary) {
       return NextResponse.json({ error: "Summary report not found" }, { status: 404 });
     }
+
+    const access = await requireProjectAccess(auth.session.userId, auth.session.role, summary.projectId);
+    if (!access.allowed) return access.response;
 
     // Retrieve approved daily site logs in the summary's dates window to build the dynamic print/PDF layout
     const approvedReports = await prisma.dailyReport.findMany({

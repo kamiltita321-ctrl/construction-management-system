@@ -56,6 +56,7 @@ export default function InventoryDashboard({
   const [isAddStockOpen, setIsAddStockOpen] = useState(false);
   const [isEditLogOpen, setIsEditLogOpen] = useState(false);
   const [isAllocateOpen, setIsAllocateOpen] = useState(false);
+  const [isEditAllocOpen, setIsEditAllocOpen] = useState(false);
   const [selectedMaterialId, setSelectedMaterialId] = useState("");
 
   // Create Material Form
@@ -84,6 +85,14 @@ export default function InventoryDashboard({
   // Allocation Form
   const [allocProjId, setAllocProjId] = useState("");
   const [allocQty, setAllocQty] = useState("");
+
+  // Edit Allocation Form
+  const [editAllocId, setEditAllocId] = useState("");
+  const [editAllocProjectLabel, setEditAllocProjectLabel] = useState("");
+  const [editAllocMaterialName, setEditAllocMaterialName] = useState("");
+  const [editAllocUnit, setEditAllocUnit] = useState("");
+  const [editAllocConsumed, setEditAllocConsumed] = useState(0);
+  const [editAllocQty, setEditAllocQty] = useState("");
 
   const [isLoading, setIsLoading] = useState(false);
 
@@ -213,6 +222,62 @@ export default function InventoryDashboard({
     const refreshData = await refreshRes.json();
     if (refreshRes.ok && refreshData.materials) {
       setMaterials(refreshData.materials);
+    }
+  };
+
+  const openEditAllocation = (a: MaterialAllocation, m: Material) => {
+    setEditAllocId(a.id);
+    setEditAllocProjectLabel(`${a.project.code} - ${a.project.name}`);
+    setEditAllocMaterialName(m.name);
+    setEditAllocUnit(m.unit);
+    setEditAllocConsumed(a.consumedQty);
+    setEditAllocQty(String(a.allocatedQty));
+    setIsEditAllocOpen(true);
+  };
+
+  const handleEditAllocation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editAllocId || !editAllocQty) return;
+    setIsLoading(true);
+    try {
+      const res = await fetch(`/api/materials/allocations/${editAllocId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ allocatedQty: parseFloat(editAllocQty) }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        await refreshMaterials();
+        setIsEditAllocOpen(false);
+        router.refresh();
+      } else {
+        alert(data.error || "Failed to update allocation.");
+      }
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleDeleteAllocation = async (a: MaterialAllocation, m: Material) => {
+    if (!confirm(`Remove allocation of ${a.allocatedQty} ${m.unit} of "${m.name}" from ${a.project.code}? Unused stock will return to global inventory.`)) return;
+    setIsLoading(true);
+    try {
+      const res = await fetch(`/api/materials/allocations/${a.id}`, {
+        method: "DELETE",
+      });
+      const data = await res.json();
+      if (res.ok) {
+        await refreshMaterials();
+        router.refresh();
+      } else {
+        alert(data.error || "Failed to remove allocation.");
+      }
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setIsLoading(false);
     }
   };
 
@@ -518,12 +583,13 @@ export default function InventoryDashboard({
                 <th style={{ padding: "16px" }}>Allocated Qty</th>
                 <th style={{ padding: "16px" }}>Consumed Qty</th>
                 <th style={{ padding: "16px" }}>Usage Ratio</th>
+                {isExecutiveOrPM && <th style={{ padding: "16px", textAlign: "right" }}>Actions</th>}
               </tr>
             </thead>
             <tbody>
               {materials.flatMap((m) => m.allocations).length === 0 ? (
                 <tr>
-                  <td colSpan={5} style={{ padding: "24px", color: "var(--text-muted)", textAlign: "center" }}>
+                  <td colSpan={isExecutiveOrPM ? 6 : 5} style={{ padding: "24px", color: "var(--text-muted)", textAlign: "center" }}>
                     No materials have been allocated to active projects yet.
                   </td>
                 </tr>
@@ -551,6 +617,29 @@ export default function InventoryDashboard({
                             <span style={{ fontSize: "11px", fontWeight: 600 }}>{ratio.toFixed(0)}%</span>
                           </div>
                         </td>
+                        {isExecutiveOrPM && (
+                          <td style={{ padding: "16px", textAlign: "right" }}>
+                            <div style={{ display: "flex", gap: "6px", justifyContent: "flex-end" }}>
+                              <button
+                                onClick={() => openEditAllocation(a, m)}
+                                className="btn btn-secondary"
+                                style={{ padding: "4px 8px", fontSize: "11px" }}
+                                title="Edit allocated quantity"
+                              >
+                                ✏️ Edit
+                              </button>
+                              <button
+                                onClick={() => handleDeleteAllocation(a, m)}
+                                disabled={isLoading || a.consumedQty > 0}
+                                className="btn btn-secondary"
+                                style={{ padding: "4px 8px", fontSize: "11px", borderColor: "var(--error)", color: "var(--error)", opacity: a.consumedQty > 0 ? 0.4 : 1 }}
+                                title={a.consumedQty > 0 ? "Cannot remove allocation with consumed quantity" : "Remove allocation"}
+                              >
+                                🗑️ Remove
+                              </button>
+                            </div>
+                          </td>
+                        )}
                       </tr>
                     );
                   })
@@ -758,6 +847,34 @@ export default function InventoryDashboard({
               <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", marginTop: "10px" }}>
                 <button type="button" className="btn btn-secondary" onClick={() => setIsEditLogOpen(false)}>Cancel</button>
                 <button type="submit" className="btn btn-primary" style={{ backgroundColor: "var(--accent)", border: "none" }} disabled={isLoading}>{isLoading ? "Updating..." : "Update Entry"}</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Project Allocation Modal */}
+      {isEditAllocOpen && (
+        <div style={{ position: "fixed", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.6)", backdropFilter: "blur(4px)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 100, padding: "24px" }}>
+          <div className="glass-panel" style={{ width: "100%", maxWidth: "400px", padding: "32px", margin: "auto", backgroundColor: "var(--bg-surface)" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "20px" }}>
+              <h4 style={{ fontSize: "18px", fontWeight: 700 }}>Edit Project Allocation</h4>
+              <button style={{ background: "none", border: "none", fontSize: "20px", cursor: "pointer", color: "var(--text-secondary)" }} onClick={() => setIsEditAllocOpen(false)}>&times;</button>
+            </div>
+            <form onSubmit={handleEditAllocation} style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+              <div style={{ fontSize: "12px", color: "var(--text-secondary)" }}>
+                <div>Project: <strong>{editAllocProjectLabel}</strong></div>
+                <div style={{ marginTop: "4px" }}>Material: <strong>{editAllocMaterialName}</strong> ({editAllocUnit})</div>
+                <div style={{ marginTop: "4px" }}>Already consumed: <strong>{editAllocConsumed} {editAllocUnit}</strong></div>
+              </div>
+              <div>
+                <label style={{ display: "block", fontSize: "12px", fontWeight: 600, marginBottom: "4px" }}>Allocated Quantity *</label>
+                <input type="number" step="any" min={editAllocConsumed > 0 ? editAllocConsumed : 0.01} required style={{ width: "100%", padding: "10px", background: "rgba(0,0,0,0.15)", border: "1px solid var(--border)", borderRadius: "var(--radius-sm)", color: "inherit" }} value={editAllocQty} onChange={(e) => setEditAllocQty(e.target.value)} />
+                <span style={{ fontSize: "10px", color: "var(--text-muted)" }}>Difference is automatically deducted from or returned to global stock.</span>
+              </div>
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", marginTop: "10px" }}>
+                <button type="button" className="btn btn-secondary" onClick={() => setIsEditAllocOpen(false)}>Cancel</button>
+                <button type="submit" className="btn btn-primary" style={{ backgroundColor: "var(--accent)", border: "none" }} disabled={isLoading}>{isLoading ? "Saving..." : "Update Allocation"}</button>
               </div>
             </form>
           </div>

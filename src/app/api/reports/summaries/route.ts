@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { verifyApiAuth } from "@/lib/auth-server";
+import { verifyApiAuth, buildChildProjectScopeWhere, requireProjectAccess } from "@/lib/auth-server";
 import { Role } from "@prisma/client";
 
 // GET /api/reports/summaries - Fetch compiled reports or perform dynamic compilation aggregation preview
@@ -24,6 +24,9 @@ export async function GET(req: NextRequest) {
       if (!projectId || !startDateStr || !endDateStr) {
         return NextResponse.json({ error: "Missing preview fields: projectId, startDate, endDate" }, { status: 400 });
       }
+
+      const access = await requireProjectAccess(userId, role, projectId);
+      if (!access.allowed) return access.response;
 
       const startDate = new Date(startDateStr);
       const endDate = new Date(endDateStr);
@@ -71,44 +74,18 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // List mode
-    let summaries;
-    if (role === Role.OFFICE_ENGINEER) {
-      summaries = await prisma.summaryReport.findMany({
-        where: {
-          project: { engineers: { some: { id: userId } } },
-          projectId: projectId || undefined
-        },
-        include: {
-          project: { select: { id: true, name: true, code: true } },
-          compiler: { select: { firstName: true, lastName: true } }
-        },
-        orderBy: { createdAt: "desc" }
-      });
-    } else if (role === Role.PROJECT_MANAGER) {
-      summaries = await prisma.summaryReport.findMany({
-        where: {
-          project: { managerId: userId },
-          projectId: projectId || undefined
-        },
-        include: {
-          project: { select: { id: true, name: true, code: true } },
-          compiler: { select: { firstName: true, lastName: true } }
-        },
-        orderBy: { createdAt: "desc" }
-      });
-    } else {
-      summaries = await prisma.summaryReport.findMany({
-        where: {
-          projectId: projectId || undefined
-        },
-        include: {
-          project: { select: { id: true, name: true, code: true } },
-          compiler: { select: { firstName: true, lastName: true } }
-        },
-        orderBy: { createdAt: "desc" }
-      });
-    }
+    // List mode — strict project isolation (GM/DGM/VP see all; others see assigned projects only)
+    const summaries = await prisma.summaryReport.findMany({
+      where: {
+        ...buildChildProjectScopeWhere(userId, role),
+        ...(projectId ? { projectId } : {}),
+      },
+      include: {
+        project: { select: { id: true, name: true, code: true } },
+        compiler: { select: { firstName: true, lastName: true } },
+      },
+      orderBy: { createdAt: "desc" },
+    });
 
     return NextResponse.json({ summaries });
   } catch (error: any) {
@@ -135,6 +112,9 @@ export async function POST(req: NextRequest) {
     if (!title || !reportType || !startDate || !endDate || !projectId) {
       return NextResponse.json({ error: "Missing required summary fields" }, { status: 400 });
     }
+
+    const access = await requireProjectAccess(userId, role, projectId);
+    if (!access.allowed) return access.response;
 
     const summaryReport = await prisma.summaryReport.create({
       data: {

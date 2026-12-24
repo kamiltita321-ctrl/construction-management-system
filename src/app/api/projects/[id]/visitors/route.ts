@@ -1,17 +1,25 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { verifyApiAuth } from "@/lib/auth-server";
+import { verifyApiAuth, hasGlobalProjectAccess } from "@/lib/auth-server";
 import { Role } from "@prisma/client";
 
-// GET /api/projects/[id]/visitors
+// GET /api/projects/[id]/visitors - GM, DGM, VP exclusively
 export async function GET(
-  req: NextRequest,
+  _req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const auth = await verifyApiAuth();
     if (!auth.authorized) return auth.response;
     const { id } = await params;
+    const { role } = auth.session;
+
+    if (!hasGlobalProjectAccess(role)) {
+      return NextResponse.json(
+        { error: "Access denied. Only GM, DGM, and VP of Construction can view visitor logs." },
+        { status: 403 }
+      );
+    }
 
     const visitors = await prisma.visitorLog.findMany({
       where: { projectId: id },
@@ -41,16 +49,10 @@ export async function POST(
     const { id } = await params;
     const { userId, role } = auth.session;
 
-    // Visitors tab: Head Office roles exclusively (spec §1)
-    const isHeadOffice =
-      role === Role.SYSTEM_ADMIN ||
-      role === Role.GENERAL_MANAGER ||
-      role === Role.DEPUTY_GENERAL_MANAGER ||
-      role === Role.VP_OF_CONSTRUCTION;
-
-    if (!isHeadOffice) {
+    // Visitors tab: GM, DGM, VP exclusively (spec §1)
+    if (!hasGlobalProjectAccess(role)) {
       return NextResponse.json(
-        { error: "Access denied. Only Head Office roles (GM, DGM, VP) can log visitors." },
+        { error: "Access denied. Only GM, DGM, and VP of Construction can log visitors." },
         { status: 403 }
       );
     }

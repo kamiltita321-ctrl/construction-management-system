@@ -1,26 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { verifyApiAuth, isExecutive } from "@/lib/auth-server";
+import { verifyApiAuth, hasGlobalProjectAccess } from "@/lib/auth-server";
 import { Role } from "@prisma/client";
 
 function canAccessTaskProject(
   role: Role,
   userId: string,
   task: {
-    creatorId: string;
-    assigneeId: string | null;
     project: { managerId: string; engineers: Array<{ id: string }> };
   }
 ) {
-  if (isExecutive(role)) return true;
+  if (hasGlobalProjectAccess(role)) return true;
   if (role === Role.PROJECT_MANAGER) return task.project.managerId === userId;
-  if (role === Role.CONSTRUCTION_ENGINEER || role === Role.SITE_ENGINEER) {
-    return (
-      task.creatorId === userId ||
-      task.assigneeId === userId ||
-      task.project.engineers.some((e) => e.id === userId)
-    );
-  }
   return task.project.engineers.some((e) => e.id === userId);
 }
 

@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { verifyApiAuth, isExecutive } from "@/lib/auth-server";
+import { verifyApiAuth, hasGlobalProjectAccess, requireProjectAccess } from "@/lib/auth-server";
 import { Role } from "@prisma/client";
+import { checkAndCompleteProject } from "@/lib/project-status";
 
 const STAGE_LABELS: Record<string, string> = {
   REQUESTED: "Requested by CE",
@@ -36,11 +37,12 @@ export async function GET(
       return NextResponse.json({ error: "Project not found." }, { status: 404 });
     }
 
+    const access = await requireProjectAccess(userId, role, id);
+    if (!access.allowed) return access.response;
+
     const canView =
-      isExecutive(role as Role) ||
+      hasGlobalProjectAccess(role) ||
       (role === Role.PROJECT_MANAGER && project.managerId === userId) ||
-      role === Role.CONSTRUCTION_ENGINEER ||
-      role === Role.SITE_ENGINEER ||
       project.engineers.some((e) => e.id === userId);
 
     if (!canView) {
@@ -90,6 +92,9 @@ export async function POST(
     if (!project) {
       return NextResponse.json({ error: "Project not found." }, { status: 404 });
     }
+
+    const access = await requireProjectAccess(userId, role, id);
+    if (!access.allowed) return access.response;
 
     const body = await req.json();
     const { inspectionType, inspectorName, inspectionDate, area, followUpDate, findings } = body;
@@ -208,7 +213,7 @@ export async function PATCH(
     }
 
     const isPM = role === Role.PROJECT_MANAGER;
-    const isExec = isExecutive(role as Role);
+    const isExec = hasGlobalProjectAccess(role);
     const isOE = role === Role.OFFICE_ENGINEER;
     const actorName = `${firstName} ${lastName}`;
     const pageLink = `/dashboard/projects/${id}`;
@@ -362,6 +367,10 @@ export async function PATCH(
         { error: "This inspection was modified by another user. Please refresh and try again." },
         { status: 409 }
       );
+    }
+
+    if (action === "ENCODE_RESULT") {
+      await checkAndCompleteProject(id);
     }
 
     const updated = await prisma.inspectionRecord.findUnique({

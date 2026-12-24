@@ -66,6 +66,7 @@ interface Task {
   progress: number;
   workflowStage: string;
   projectId: string;
+  creatorId?: string;
   assigneeId: string | null;
   assignee: { firstName: string; lastName: string } | null;
   creator?: { firstName: string; lastName: string; role: string } | null;
@@ -109,6 +110,14 @@ interface ProjectWorkspaceProps {
   initialReports: any[];
   initialSummaries: any[];
   latestLagReason?: { text: string; reportDate: string } | null;
+  initialSchedule?: {
+    fileName: string;
+    parsedWbs: any;
+    parsedResources: any;
+    parsedBudget: any;
+    uploadedBy: string;
+    updatedAt: string;
+  } | null;
 }
 
 export default function ProjectWorkspace({
@@ -120,6 +129,7 @@ export default function ProjectWorkspace({
   initialReports,
   initialSummaries,
   latestLagReason,
+  initialSchedule = null,
 }: ProjectWorkspaceProps) {
   const router = useRouter();
   const [activeTab, setActiveTab] = useState<
@@ -149,6 +159,7 @@ export default function ProjectWorkspace({
   const [taskDesc, setTaskDesc] = useState("");
   const [taskDueDate, setTaskDueDate] = useState("");
   const [taskAssigneeId, setTaskAssigneeId] = useState("");
+  const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
 
   // Change Order form fields
   const [coTitle, setCoTitle] = useState("");
@@ -177,7 +188,35 @@ export default function ProjectWorkspace({
   const [noteTitle, setNoteTitle] = useState("");
   const [noteContent, setNoteContent] = useState("");
 
+  // Overview inline Lag Reason state
+  const [lagReasonInput, setLagReasonInput] = useState(project.lagReason || "");
+  const [lagSaving, setLagSaving] = useState(false);
+  const [lagMessage, setLagMessage] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+
   const [isLoading, setIsLoading] = useState(false);
+
+  const handleSaveLagReason = async () => {
+    setLagSaving(true);
+    setLagMessage(null);
+    try {
+      const res = await fetch(`/api/projects/${project.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ lagReason: lagReasonInput.trim() || null }),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        setLagMessage({ type: "err", text: d.error || "Failed to update lag reason." });
+      } else {
+        setLagMessage({ type: "ok", text: "Lag reason saved." });
+        router.refresh();
+      }
+    } catch {
+      setLagMessage({ type: "err", text: "Network error while saving lag reason." });
+    } finally {
+      setLagSaving(false);
+    }
+  };
 
   // Load Notes when Notes sub-tab is active inside Daily Logs
   useEffect(() => {
@@ -198,7 +237,6 @@ export default function ProjectWorkspace({
   const isSE = currentUser.role === "SITE_ENGINEER";
   const isPM = currentUser.role === "PROJECT_MANAGER";
   const isHeadOffice =
-    currentUser.role === "SYSTEM_ADMIN" ||
     currentUser.role === "GENERAL_MANAGER" ||
     currentUser.role === "DEPUTY_GENERAL_MANAGER" ||
     currentUser.role === "VP_OF_CONSTRUCTION";
@@ -273,6 +311,201 @@ export default function ProjectWorkspace({
   const [inspectionFindings, setInspectionFindings] = useState("");
   const [encodeOutcomes, setEncodeOutcomes] = useState<Record<string, string>>({});
   const [encodeFindings, setEncodeFindings] = useState<Record<string, string>>({});
+
+  // Withdrawal Vouchers state
+  const [vouchers, setVouchers] = useState<Array<{
+    id: string;
+    quantity: number;
+    purpose: string | null;
+    status: string;
+    ceNotes: string | null;
+    pmNotes: string | null;
+    createdAt: string;
+    material: { id: string; name: string; unit: string };
+    requestedBy: { firstName: string; lastName: string; role: string };
+    approver: { firstName: string; lastName: string } | null;
+  }>>([]);
+  const [vouchersLoading, setVouchersLoading] = useState(false);
+  const [voucherMaterialId, setVoucherMaterialId] = useState("");
+  const [voucherQty, setVoucherQty] = useState("");
+  const [voucherPurpose, setVoucherPurpose] = useState("");
+
+  // Small-Item Procurement state
+  const [procurements, setProcurements] = useState<Array<{
+    id: string;
+    itemName: string;
+    quantity: number;
+    unit: string;
+    estimatedCost: number | null;
+    justification: string | null;
+    status: string;
+    ceNotes: string | null;
+    pmNotes: string | null;
+    orderRef: string | null;
+    createdAt: string;
+    requestedBy: { firstName: string; lastName: string; role: string };
+    approver: { firstName: string; lastName: string } | null;
+  }>>([]);
+  const [procurementsLoading, setProcurementsLoading] = useState(false);
+  const [procItemName, setProcItemName] = useState("");
+  const [procQty, setProcQty] = useState("");
+  const [procUnit, setProcUnit] = useState("pcs");
+  const [procCost, setProcCost] = useState("");
+  const [procJustification, setProcJustification] = useState("");
+
+  useEffect(() => {
+    if (activeTab === "inventory") {
+      setVouchersLoading(true);
+      fetch(`/api/projects/${project.id}/withdrawal-vouchers`)
+        .then((res) => res.json())
+        .then((data) => {
+          if (data.vouchers) setVouchers(data.vouchers);
+        })
+        .catch((err) => console.error("Error fetching vouchers:", err))
+        .finally(() => setVouchersLoading(false));
+
+      setProcurementsLoading(true);
+      fetch(`/api/projects/${project.id}/procurement`)
+        .then((res) => res.json())
+        .then((data) => {
+          if (data.requests) setProcurements(data.requests);
+        })
+        .catch((err) => console.error("Error fetching procurement:", err))
+        .finally(() => setProcurementsLoading(false));
+    }
+  }, [activeTab, project.id]);
+
+  const handleCreateProcurement = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!procItemName.trim() || !procQty || !procUnit.trim()) return;
+    setIsLoading(true);
+    try {
+      const res = await fetch(`/api/projects/${project.id}/procurement`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          itemName: procItemName.trim(),
+          quantity: Number(procQty),
+          unit: procUnit.trim(),
+          estimatedCost: procCost ? Number(procCost) : null,
+          justification: procJustification.trim() || null,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.request) {
+        setProcurements((prev) => [data.request, ...prev]);
+        setProcItemName("");
+        setProcQty("");
+        setProcCost("");
+        setProcJustification("");
+        router.refresh();
+      } else {
+        alert(data.error || "Failed to submit procurement request.");
+      }
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleProcurementAction = async (
+    requestId: string,
+    action: "CE_VET" | "CE_REJECT" | "PM_APPROVE" | "PM_REJECT" | "MARK_ORDERED" | "MARK_DELIVERED"
+  ) => {
+    let notes = "";
+    let orderRef = "";
+    if (action.includes("REJECT")) {
+      const val = prompt("Please enter a rejection reason (required):");
+      if (val === null) return;
+      if (!val.trim()) {
+        alert("A rejection reason is required.");
+        return;
+      }
+      notes = val.trim();
+    } else if (action === "MARK_ORDERED") {
+      const val = prompt("Enter purchase order reference (optional):");
+      if (val === null) return;
+      orderRef = val.trim();
+    }
+    setIsLoading(true);
+    try {
+      const res = await fetch(`/api/projects/${project.id}/procurement`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ requestId, action, notes, orderRef }),
+      });
+      const data = await res.json();
+      if (res.ok && data.request) {
+        setProcurements((prev) => prev.map((p) => (p.id === requestId ? data.request : p)));
+        router.refresh();
+      } else {
+        alert(data.error || "Procurement action failed.");
+      }
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleCreateVoucher = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!voucherMaterialId || !voucherQty) return;
+    setIsLoading(true);
+    try {
+      const res = await fetch(`/api/projects/${project.id}/withdrawal-vouchers`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          materialId: voucherMaterialId,
+          quantity: Number(voucherQty),
+          purpose: voucherPurpose || null,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.voucher) {
+        setVouchers((prev) => [data.voucher, ...prev]);
+        setVoucherMaterialId("");
+        setVoucherQty("");
+        setVoucherPurpose("");
+        router.refresh();
+      } else {
+        alert(data.error || "Failed to submit withdrawal voucher.");
+      }
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleVoucherAction = async (
+    voucherId: string,
+    action: "CE_APPROVE" | "CE_REJECT" | "PM_APPROVE" | "PM_REJECT"
+  ) => {
+    let notes = "";
+    if (action.includes("REJECT")) {
+      const val = prompt("Please enter a rejection reason (required):");
+      if (val === null) return;
+      if (!val.trim()) {
+        alert("A rejection reason is required.");
+        return;
+      }
+      notes = val.trim();
+    }
+    setIsLoading(true);
+    try {
+      const res = await fetch(`/api/projects/${project.id}/withdrawal-vouchers`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ voucherId, action, notes }),
+      });
+      const data = await res.json();
+      if (res.ok && data.voucher) {
+        setVouchers((prev) => prev.map((v) => (v.id === voucherId ? data.voucher : v)));
+        router.refresh();
+      } else {
+        alert(data.error || "Voucher action failed.");
+      }
+    } finally {
+      setIsLoading(false);
+    }
+  };
 
   // Load Visitors & Inspections
   useEffect(() => {
@@ -445,41 +678,87 @@ export default function ProjectWorkspace({
     }
   };
 
-  const handleCreateTask = async () => {
+  const openEditTask = (task: Task) => {
+    setEditingTaskId(task.id);
+    setTaskTitle(task.title);
+    setTaskDesc(task.description || "");
+    setTaskDueDate(task.dueDate.split("T")[0]);
+    setTaskAssigneeId(task.assigneeId || "");
+    setTaskFormError("");
+    setIsTaskModalOpen(true);
+  };
+
+  const handleSaveTask = async () => {
     setTaskFormError("");
     if (!taskTitle.trim()) { setTaskFormError("Task title is required."); return; }
     if (!taskDueDate) { setTaskFormError("Due date is required."); return; }
     setIsLoading(true);
 
     try {
-      const res = await fetch("/api/tasks", {
-        method: "POST",
+      const url = editingTaskId ? `/api/tasks/${editingTaskId}` : "/api/tasks";
+      const method = editingTaskId ? "PUT" : "POST";
+      const payload = editingTaskId
+        ? {
+            action: "edit",
+            title: taskTitle.trim(),
+            description: taskDesc,
+            dueDate: taskDueDate,
+            assigneeId: taskAssigneeId || null,
+          }
+        : {
+            title: taskTitle.trim(),
+            description: taskDesc,
+            dueDate: taskDueDate,
+            projectId: project.id,
+            assigneeId: taskAssigneeId || null,
+          };
+
+      const res = await fetch(url, {
+        method,
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          title: taskTitle.trim(),
-          description: taskDesc,
-          dueDate: taskDueDate,
-          projectId: project.id,
-          assigneeId: taskAssigneeId || null,
-        }),
+        body: JSON.stringify(payload),
       });
 
       const data = await res.json();
       if (res.ok) {
-        setTasks(prev => [data.task, ...prev]);
+        if (editingTaskId) {
+          setTasks((prev) => prev.map((t) => (t.id === editingTaskId ? { ...t, ...data.task } : t)));
+        } else {
+          setTasks((prev) => [data.task, ...prev]);
+        }
         setTaskTitle("");
         setTaskDesc("");
         setTaskDueDate("");
         setTaskAssigneeId("");
+        setEditingTaskId(null);
         setTaskFormError("");
         setIsTaskModalOpen(false);
         router.refresh();
       } else {
-        setTaskFormError(data.error || "Failed to create work order.");
+        setTaskFormError(data.error || "Failed to save work order.");
       }
     } catch (e) {
       console.error(e);
       setTaskFormError("Network error. Please check your connection.");
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleDeleteTask = async (task: Task) => {
+    if (!confirm(`Delete draft Work Order "${task.title}"? This cannot be undone.`)) return;
+    setIsLoading(true);
+    try {
+      const res = await fetch(`/api/tasks/${task.id}`, { method: "DELETE" });
+      const data = await res.json();
+      if (res.ok) {
+        setTasks((prev) => prev.filter((t) => t.id !== task.id));
+        router.refresh();
+      } else {
+        alert(data.error || "Failed to delete work order.");
+      }
+    } catch (e) {
+      console.error(e);
     } finally {
       setIsLoading(false);
     }
@@ -660,6 +939,28 @@ export default function ProjectWorkspace({
           const lagDays = endDate ? Math.round((today.getTime() - endDate.getTime()) / (1000 * 60 * 60 * 24)) : null;
           const isOverdue = lagDays !== null && lagDays > 0;
 
+          // Live Financial Status from Daily Reports
+          const financeReports = initialReports.filter(
+            (r: any) => r.dailyCost !== null && r.dailyCost !== undefined || r.dailyProfit !== null && r.dailyProfit !== undefined
+          );
+          const costBalance = financeReports.reduce((s: number, r: any) => s + (Number(r.dailyCost) || 0), 0);
+          const workDoneEarnings = financeReports.reduce((s: number, r: any) => s + (Number(r.dailyProfit) || 0), 0);
+          const profitBalance = workDoneEarnings - costBalance;
+          const isProfitable = profitBalance >= 0;
+          const marginPct = workDoneEarnings > 0 ? ((profitBalance / workDoneEarnings) * 100).toFixed(1) : "0.0";
+
+          // Master Schedule Baseline summary
+          const wbsRows = Array.isArray(initialSchedule?.parsedWbs) ? (initialSchedule!.parsedWbs as any[]) : [];
+          const resourceRows = Array.isArray(initialSchedule?.parsedResources) ? (initialSchedule!.parsedResources as any[]) : [];
+          const budgetRows = Array.isArray(initialSchedule?.parsedBudget) ? (initialSchedule!.parsedBudget as any[]) : [];
+          const hasSchedule = !!initialSchedule && (wbsRows.length > 0 || resourceRows.length > 0 || budgetRows.length > 0);
+          const plannedScheduleBudget = budgetRows.reduce((sum: number, row: any) => {
+            if (!row || typeof row !== "object") return sum;
+            const key = Object.keys(row).find((k) => /budget|amount|cost|total|value/i.test(k));
+            const num = key ? Number(String(row[key]).replace(/[^0-9.-]/g, "")) : NaN;
+            return sum + (Number.isFinite(num) ? num : 0);
+          }, 0);
+
           return (
             <div style={{ display: "flex", flexDirection: "column", gap: "24px" }}>
               {/* Category badge + Edit button */}
@@ -709,27 +1010,104 @@ export default function ProjectWorkspace({
                         )}
                         <div style={{ fontSize: "12px", display: "flex", justifyContent: "space-between", marginBottom: "4px" }}><span style={{ color: "var(--text-secondary)" }}>Revised (w/ COs):</span><span style={{ fontWeight: 700, color: coBudget > project.budget ? "var(--warning)" : "var(--success)" }}>{formatCurrency(coBudget)}</span></div>
                         <div style={{ fontSize: "11px", borderTop: "1px solid var(--border)", paddingTop: "4px", marginTop: "4px", display: "flex", justifyContent: "space-between" }}><span style={{ color: "var(--text-muted)" }}>CO Additions:</span><span style={{ color: "var(--accent)" }}>+{formatCurrency(coBudget - project.budget)}</span></div>
+                        {hasSchedule && plannedScheduleBudget > 0 && (
+                          <div style={{ fontSize: "11px", marginTop: "4px", display: "flex", justifyContent: "space-between" }}>
+                            <span style={{ color: "var(--text-muted)" }}>Schedule Budget:</span>
+                            <span style={{ fontWeight: 600 }}>{formatCurrency(plannedScheduleBudget)}</span>
+                          </div>
+                        )}
                       </div>
                       <div style={{ padding: "16px", background: "var(--bg-base)", borderRadius: "var(--radius-sm)", border: "1px solid var(--border)" }}>
                         <div style={{ fontSize: "11px", color: "var(--text-muted)", textTransform: "uppercase", marginBottom: "8px" }}>Physical Progress</div>
                         <div style={{ fontSize: "28px", fontWeight: 800, color: physicalProgress >= 80 ? "var(--success)" : physicalProgress >= 40 ? "var(--accent)" : "var(--warning)" }}>{physicalProgress}%</div>
                         <div style={{ height: "6px", backgroundColor: "var(--border)", borderRadius: "var(--radius-full)", overflow: "hidden", marginTop: "8px" }}><div style={{ height: "100%", width: `${physicalProgress}%`, backgroundColor: physicalProgress >= 80 ? "var(--success)" : physicalProgress >= 40 ? "var(--accent)" : "var(--warning)", transition: "width 0.4s ease" }} /></div>
                         <div style={{ fontSize: "11px", color: "var(--text-muted)", marginTop: "6px" }}>Based on {tasks.length} work orders</div>
+                        {hasSchedule ? (
+                          <div style={{ fontSize: "11px", color: "var(--accent)", marginTop: "6px", fontWeight: 600 }}>
+                            📅 Master Schedule Baseline: {wbsRows.length} WBS · {resourceRows.length} Resources · {budgetRows.length} Budget rows
+                          </div>
+                        ) : (
+                          <div style={{ fontSize: "11px", color: "var(--text-muted)", marginTop: "6px", fontStyle: "italic" }}>
+                            No Master Schedule uploaded yet.
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Live Financial Status */}
+                      <div style={{ gridColumn: "1 / -1", padding: "16px", background: "var(--bg-base)", borderRadius: "var(--radius-sm)", border: `1px solid ${financeReports.length === 0 ? "var(--border)" : isProfitable ? "var(--success)" : "var(--error)"}` }}>
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "10px", flexWrap: "wrap", gap: "8px" }}>
+                          <div style={{ fontSize: "11px", color: "var(--text-muted)", textTransform: "uppercase", fontWeight: 700 }}>💰 Financial Status (Live Daily Reports)</div>
+                          {financeReports.length > 0 && (
+                            <span style={{ padding: "2px 10px", borderRadius: "var(--radius-full)", fontSize: "11px", fontWeight: 800, backgroundColor: isProfitable ? "rgba(34,197,94,0.15)" : "rgba(239,68,68,0.15)", color: isProfitable ? "var(--success)" : "var(--error)" }}>
+                              {isProfitable ? "🟢 PROFIT" : "🔴 LOSS"} ({marginPct}% margin)
+                            </span>
+                          )}
+                        </div>
+                        {financeReports.length === 0 ? (
+                          <p style={{ fontSize: "12px", color: "var(--text-muted)", margin: 0, fontStyle: "italic" }}>
+                            No financial entries encoded in Daily Reports yet.
+                          </p>
+                        ) : (
+                          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "12px" }}>
+                            <div>
+                              <div style={{ fontSize: "10px", color: "var(--text-muted)", textTransform: "uppercase" }}>Cost Balance (Expenses)</div>
+                              <div style={{ fontSize: "16px", fontWeight: 800, color: "var(--error)" }}>{formatCurrency(costBalance)}</div>
+                            </div>
+                            <div>
+                              <div style={{ fontSize: "10px", color: "var(--text-muted)", textTransform: "uppercase" }}>Work Done / Earnings</div>
+                              <div style={{ fontSize: "16px", fontWeight: 800, color: "var(--success)" }}>{formatCurrency(workDoneEarnings)}</div>
+                            </div>
+                            <div>
+                              <div style={{ fontSize: "10px", color: "var(--text-muted)", textTransform: "uppercase" }}>Profit Balance (Net P&amp;L)</div>
+                              <div style={{ fontSize: "16px", fontWeight: 800, color: isProfitable ? "var(--success)" : "var(--error)" }}>{formatCurrency(profitBalance)}</div>
+                            </div>
+                            <div>
+                              <div style={{ fontSize: "10px", color: "var(--text-muted)", textTransform: "uppercase" }}>Budget Used (vs Revised)</div>
+                              <div style={{ fontSize: "16px", fontWeight: 800, color: displayRevisedBudget > 0 && costBalance > displayRevisedBudget ? "var(--error)" : "var(--text-primary)" }}>
+                                {displayRevisedBudget > 0 ? `${((costBalance / displayRevisedBudget) * 100).toFixed(1)}%` : "N/A"}
+                              </div>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     </div>
                   </section>
 
-                  {/* Lag Analysis — read-only from daily reports */}
+                  {/* Lag Analysis — Master Schedule baseline + inline Lag Reason */}
                   <section className="glass-panel" style={{ padding: "24px" }}>
-                    <h4 style={{ fontSize: "14px", fontWeight: 700, marginBottom: "12px" }}>⏱️ Schedule Lag Analysis</h4>
-                    <div style={{ padding: "12px 20px", borderRadius: "var(--radius-sm)", backgroundColor: isOverdue ? "rgba(239,68,68,0.08)" : lagDays === null ? "var(--bg-base)" : "rgba(34,197,94,0.08)", border: `1px solid ${isOverdue ? "var(--error)" : lagDays === null ? "var(--border)" : "var(--success)"}`, marginBottom: "16px", display: "inline-block" }}>
-                      <div style={{ fontSize: "11px", color: "var(--text-muted)", textTransform: "uppercase" }}>Schedule Variance</div>
-                      <div style={{ fontSize: "20px", fontWeight: 800, color: isOverdue ? "var(--error)" : lagDays === null ? "var(--text-secondary)" : "var(--success)" }}>
-                        {lagDays === null ? "No end date set" : isOverdue ? `+${lagDays} days behind schedule` : lagDays === 0 ? "On schedule" : `-${Math.abs(lagDays)} days ahead`}
-                      </div>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px", flexWrap: "wrap", gap: "8px" }}>
+                      <h4 style={{ fontSize: "14px", fontWeight: 700, margin: 0 }}>⏱️ Schedule Lag Analysis</h4>
+                      {isTopRole && (
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab("schedule")}
+                          className="btn btn-secondary"
+                          style={{ fontSize: "11px", padding: "4px 10px" }}
+                        >
+                          {hasSchedule ? "📅 View Master Schedule" : "📤 Upload Master Schedule"}
+                        </button>
+                      )}
                     </div>
+                    <div style={{ display: "flex", gap: "12px", flexWrap: "wrap", marginBottom: "16px" }}>
+                      <div style={{ padding: "12px 20px", borderRadius: "var(--radius-sm)", backgroundColor: isOverdue ? "rgba(239,68,68,0.08)" : lagDays === null ? "var(--bg-base)" : "rgba(34,197,94,0.08)", border: `1px solid ${isOverdue ? "var(--error)" : lagDays === null ? "var(--border)" : "var(--success)"}` }}>
+                        <div style={{ fontSize: "11px", color: "var(--text-muted)", textTransform: "uppercase" }}>Schedule Variance</div>
+                        <div style={{ fontSize: "20px", fontWeight: 800, color: isOverdue ? "var(--error)" : lagDays === null ? "var(--text-secondary)" : "var(--success)" }}>
+                          {lagDays === null ? "No end date set" : isOverdue ? `+${lagDays} days behind schedule` : lagDays === 0 ? "On schedule" : `-${Math.abs(lagDays)} days ahead`}
+                        </div>
+                      </div>
+                      {hasSchedule && initialSchedule && (
+                        <div style={{ padding: "12px 16px", borderRadius: "var(--radius-sm)", backgroundColor: "rgba(99,102,241,0.08)", border: "1px solid var(--accent)" }}>
+                          <div style={{ fontSize: "11px", color: "var(--accent)", textTransform: "uppercase", fontWeight: 700 }}>Reference Baseline</div>
+                          <div style={{ fontSize: "13px", fontWeight: 700, marginTop: "2px" }}>{initialSchedule.fileName}</div>
+                          <div style={{ fontSize: "11px", color: "var(--text-muted)", marginTop: "2px" }}>
+                            {wbsRows.length} WBS items · Updated {new Date(initialSchedule.updatedAt).toLocaleDateString()}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
                     {/* Latest lag reason from daily reports — read-only */}
-                    <div style={{ padding: "14px 16px", borderRadius: "var(--radius-sm)", background: "var(--bg-base)", border: "1px solid var(--border)" }}>
+                    <div style={{ padding: "14px 16px", borderRadius: "var(--radius-sm)", background: "var(--bg-base)", border: "1px solid var(--border)", marginBottom: isTopRole ? "14px" : 0 }}>
                       <div style={{ fontSize: "11px", color: "var(--text-muted)", textTransform: "uppercase", marginBottom: "6px" }}>📋 Latest Lag Reason (from Daily Report)</div>
                       {latestLagReason ? (
                         <>
@@ -737,9 +1115,46 @@ export default function ProjectWorkspace({
                           <div style={{ fontSize: "11px", color: "var(--text-muted)", marginTop: "6px" }}>Reported: {new Date(latestLagReason.reportDate).toLocaleDateString("en-US", { weekday: "short", year: "numeric", month: "short", day: "numeric" })}</div>
                         </>
                       ) : (
-                        <p style={{ fontSize: "13px", color: "var(--text-muted)", margin: 0, fontStyle: "italic" }}>No lag reason logged yet. Office Engineers can add one in the Daily Report form.</p>
+                        <p style={{ fontSize: "13px", color: "var(--text-muted)", margin: 0, fontStyle: "italic" }}>No lag reason logged yet. Site/Office Engineers can add one in the Daily Report form.</p>
                       )}
                     </div>
+
+                    {/* Inline Project Lag Reason updater (PM / Head Office) */}
+                    {isTopRole ? (
+                      <div style={{ padding: "14px 16px", borderRadius: "var(--radius-sm)", background: "var(--bg-base)", border: "1px solid var(--border)" }}>
+                        <label style={{ display: "block", fontSize: "11px", color: "var(--text-muted)", textTransform: "uppercase", fontWeight: 700, marginBottom: "8px" }}>
+                          ✏️ Executive Lag Reason Note (Audit Trail)
+                        </label>
+                        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                          <textarea
+                            rows={2}
+                            value={lagReasonInput}
+                            onChange={(e) => setLagReasonInput(e.target.value)}
+                            placeholder="Record root cause of schedule variance for executive auditing..."
+                            style={{ flex: "1 1 260px", padding: "8px 10px", fontSize: "13px", fontFamily: "inherit", borderRadius: "var(--radius-sm)", border: "1px solid var(--border)", background: "var(--bg-surface)", color: "var(--text-primary)" }}
+                          />
+                          <button
+                            type="button"
+                            onClick={handleSaveLagReason}
+                            disabled={lagSaving}
+                            className="btn btn-primary"
+                            style={{ alignSelf: "flex-end", fontSize: "12px", padding: "8px 14px", backgroundColor: "var(--accent)", border: "none" }}
+                          >
+                            {lagSaving ? "Saving..." : "Save Note"}
+                          </button>
+                        </div>
+                        {lagMessage && (
+                          <div style={{ marginTop: "6px", fontSize: "11px", fontWeight: 600, color: lagMessage.type === "ok" ? "var(--success)" : "var(--error)" }}>
+                            {lagMessage.text}
+                          </div>
+                        )}
+                      </div>
+                    ) : project.lagReason ? (
+                      <div style={{ marginTop: "12px", padding: "12px 16px", borderRadius: "var(--radius-sm)", background: "var(--bg-base)", border: "1px solid var(--border)" }}>
+                        <div style={{ fontSize: "11px", color: "var(--text-muted)", textTransform: "uppercase", marginBottom: "4px" }}>Executive Lag Reason Note</div>
+                        <p style={{ fontSize: "13px", color: "var(--text-primary)", margin: 0 }}>{project.lagReason}</p>
+                      </div>
+                    ) : null}
                   </section>
                 </div>
 
@@ -1043,6 +1458,154 @@ export default function ProjectWorkspace({
                         }
                       };
 
+                      const isPmApprovedOrDone =
+                        task.workflowStage === "CONSULTANT_REVIEW" ||
+                        task.workflowStage === "COMPLETED" ||
+                        task.status === "APPROVED" ||
+                        task.status === "COMPLETED";
+
+                      const canEditThisTask =
+                        isCE &&
+                        (!task.creatorId || task.creatorId === currentUser.id) &&
+                        task.workflowStage === "INITIATED";
+
+                      const canDeleteThisTask =
+                        canEditThisTask && task.status === "DRAFT";
+
+                      const handleWOPrint = () => {
+                        const win = window.open("", "_blank");
+                        if (!win) {
+                          alert("Pop-up blocked. Please allow pop-ups to print this Work Order.");
+                          return;
+                        }
+                        const chronologicalHistory = (task.history || []).slice().reverse();
+                        const findLatestAction = (actions: string[]) => {
+                          for (let i = chronologicalHistory.length - 1; i >= 0; i--) {
+                            if (actions.includes(chronologicalHistory[i].action)) {
+                              return chronologicalHistory[i];
+                            }
+                          }
+                          return null;
+                        };
+
+                        const ceEntry =
+                          findLatestAction(["ce_approve_to_pm"]) ||
+                          findLatestAction(["submit_to_se"]) ||
+                          findLatestAction(["CREATE"]);
+                        const seEntry = findLatestAction(["se_submit_to_ce"]);
+                        const pmEntry = findLatestAction(["pm_approve"]);
+                        const consultantEntry = findLatestAction(["consultant_accept"]);
+
+                        const buildSigBlock = (
+                          roleTitle: string,
+                          statusLabel: string,
+                          entry: { actorName: string; actorRole: string; createdAt: string; action: string } | null,
+                          fallbackName?: string | null
+                        ) => {
+                          if (entry) {
+                            const signedDate = new Date(entry.createdAt).toLocaleString();
+                            const isFinalSign =
+                              entry.action === "ce_approve_to_pm" ||
+                              entry.action === "se_submit_to_ce" ||
+                              entry.action === "pm_approve" ||
+                              entry.action === "consultant_accept";
+                            const stampColor = isFinalSign ? "#047857" : "#4338ca";
+                            const stampBg = isFinalSign ? "#ecfdf5" : "#eef2ff";
+                            const stampBorder = isFinalSign ? "#10b981" : "#6366f1";
+                            const badgeText = isFinalSign ? statusLabel : "INITIATED";
+
+                            return `<div class="sig-card signed" style="border-color:${stampBorder}">
+                              <div class="sig-role">${escapeHtml(roleTitle)}</div>
+                              <div class="sig-stamp" style="color:${stampColor};border-color:${stampBorder};background:${stampBg}">✓ ${escapeHtml(badgeText)}</div>
+                              <div class="sig-cursive">${escapeHtml(entry.actorName)}</div>
+                              <div class="sig-line">
+                                <div class="sig-name">${escapeHtml(entry.actorName)}</div>
+                                <div class="sig-meta">${escapeHtml(entry.actorRole.replace(/_/g, " "))}</div>
+                                <div class="sig-date">Signed: ${escapeHtml(signedDate)}</div>
+                              </div>
+                            </div>`;
+                          }
+
+                          return `<div class="sig-card pending">
+                            <div class="sig-role">${escapeHtml(roleTitle)}</div>
+                            <div class="sig-stamp-pending">PENDING</div>
+                            <div class="sig-blank"></div>
+                            <div class="sig-line">
+                              <div class="sig-name">${fallbackName ? escapeHtml(fallbackName) : "______________________"}</div>
+                              <div class="sig-meta">Awaiting Signature</div>
+                              <div class="sig-date">Date: ____/____/______</div>
+                            </div>
+                          </div>`;
+                        };
+
+                        const creatorName = task.creator ? `${task.creator.firstName} ${task.creator.lastName}` : "";
+                        const pmFallback = `${project.manager.firstName} ${project.manager.lastName}`;
+                        const assigneeName = task.assignee ? `${task.assignee.firstName} ${task.assignee.lastName}` : "Unassigned";
+
+                        win.document.write(`<!DOCTYPE html><html><head>
+                          <title>Work Order — ${escapeHtml(task.title)}</title>
+                          <style>
+                            body{font-family:Arial,sans-serif;max-width:860px;margin:32px auto;color:#111;padding:0 16px}
+                            .hdr{display:flex;justify-content:space-between;align-items:center;border-bottom:3px solid #111;padding-bottom:14px;margin-bottom:20px}
+                            .logo{font-size:20px;font-weight:900}
+                            table{width:100%;border-collapse:collapse;margin-top:12px}
+                            td{padding:8px 12px;border:1px solid #ccc;font-size:12px;text-align:left;vertical-align:top}
+                            .kv td:first-child{font-weight:700;background:#f5f5f5;width:190px}
+                            .sec{margin-top:24px}
+                            .sec-t{font-weight:700;font-size:13px;border-bottom:1px solid #ccc;padding-bottom:5px;margin-bottom:12px;text-transform:uppercase;letter-spacing:0.4px}
+                            .sig{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:14px}
+                            .sig-card{border:1px solid #cbd5e1;border-radius:6px;padding:10px;display:flex;flex-direction:column;justify-content:space-between;min-height:150px;background:#fff;page-break-inside:avoid}
+                            .sig-card.pending{border-style:dashed;background:#fafafa}
+                            .sig-role{font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:0.3px;color:#0f172a;text-align:center}
+                            .sig-stamp{display:inline-block;margin:6px auto 2px;padding:2px 8px;border:1.5px solid #10b981;border-radius:4px;font-size:9px;font-weight:800;letter-spacing:0.8px;transform:rotate(-2deg)}
+                            .sig-stamp-pending{display:inline-block;margin:6px auto 2px;padding:2px 8px;border:1px dashed #94a3b8;border-radius:4px;font-size:9px;font-weight:700;letter-spacing:0.8px;color:#64748b}
+                            .sig-cursive{font-family:'Brush Script MT','Segoe Script','Lucida Handwriting',Georgia,serif;font-style:italic;font-size:20px;color:#1e3a8a;text-align:center;margin:6px 0 4px;line-height:1.1}
+                            .sig-blank{height:28px}
+                            .sig-line{border-top:1px solid #334155;padding-top:5px;text-align:center}
+                            .sig-name{font-size:11px;font-weight:700;color:#111}
+                            .sig-meta{font-size:9px;color:#475569;text-transform:uppercase;margin-top:1px}
+                            .sig-date{font-size:9px;color:#64748b;margin-top:2px}
+                            .ftr{margin-top:36px;padding-top:10px;border-top:1px solid #ccc;font-size:10px;color:#666;display:flex;justify-content:space-between}
+                            @media print{body{margin:10px auto;-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+                          </style></head><body>
+                          <div class="hdr">
+                            <div class="logo">🏗️ Construction Management System</div>
+                            <div style="text-align:right;font-size:11px;color:#555">
+                              <strong>WORK ORDER FORM</strong><br/>
+                              Ref: WO-${escapeHtml(task.id.slice(-8).toUpperCase())}<br/>
+                              Printed: ${escapeHtml(new Date().toLocaleString())}
+                            </div>
+                          </div>
+                          <h2 style="margin:0 0 8px;font-size:18px">${escapeHtml(task.title)}</h2>
+                          <table class="kv">
+                            <tr><td>Project</td><td>${escapeHtml(project.name)} (${escapeHtml(project.code)})</td></tr>
+                            <tr><td>Location</td><td>${escapeHtml(project.location)}</td></tr>
+                            <tr><td>Work Order Status</td><td><strong>${escapeHtml(task.status.replace(/_/g, " "))}</strong></td></tr>
+                            <tr><td>Pipeline Stage</td><td>${escapeHtml(stageLabels[task.workflowStage] || task.workflowStage)}</td></tr>
+                            <tr><td>Due Date</td><td>${escapeHtml(new Date(task.dueDate).toLocaleDateString())}</td></tr>
+                            <tr><td>Assigned To</td><td>${escapeHtml(assigneeName)}</td></tr>
+                            <tr><td>Created By</td><td>${creatorName ? escapeHtml(creatorName) : "Construction Engineer"}</td></tr>
+                            <tr><td>Execution Progress</td><td>${escapeHtml(String(task.progress))}%</td></tr>
+                          </table>
+                          <div class="sec"><div class="sec-t">Work Scope &amp; Description</div><p style="font-size:12px;line-height:1.6;white-space:pre-wrap">${escapeHtml(task.description || "No description provided.")}</p></div>
+                          <div class="sec"><div class="sec-t">Workflow Role Signatures</div>
+                            <div class="sig">
+                              ${buildSigBlock("Construction Engineer", "VERIFIED", ceEntry, creatorName)}
+                              ${buildSigBlock("Site Engineer", "REVIEWED", seEntry)}
+                              ${buildSigBlock("Project Manager", "APPROVED", pmEntry, pmFallback)}
+                              ${buildSigBlock("Consultant", "ACCEPTED", consultantEntry)}
+                            </div>
+                          </div>
+                          <div class="ftr">
+                            <span>CMS Enterprise · Official Work Order Document</span>
+                            <span>${escapeHtml(project.code)} · WO-${escapeHtml(task.id.slice(-8).toUpperCase())}</span>
+                          </div>
+                          </body></html>`);
+                        win.document.close();
+                        win.focus();
+                        win.print();
+                      };
+
                       return (
                         <div key={task.id} className="glass-panel" style={{ padding: "20px", display: "flex", flexDirection: "column", gap: "16px", border: `1px solid ${sc.color}33`, position: "relative" }}>
                           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "16px" }}>
@@ -1086,6 +1649,21 @@ export default function ProjectWorkspace({
                             </div>
 
                             <div style={{ display: "flex", flexDirection: "column", gap: "8px", minWidth: "180px", flexShrink: 0 }}>
+                              {isPmApprovedOrDone && (
+                                <button onClick={handleWOPrint} className="btn btn-secondary" style={{ fontSize: "11px", padding: "6px 12px" }}>
+                                  🖨️ Print / PDF
+                                </button>
+                              )}
+                              {canEditThisTask && (
+                                <button onClick={() => openEditTask(task)} className="btn btn-secondary" style={{ fontSize: "11px", padding: "6px 12px" }}>
+                                  ✏️ Edit Work Order
+                                </button>
+                              )}
+                              {canDeleteThisTask && (
+                                <button onClick={() => handleDeleteTask(task)} disabled={isLoading} className="btn btn-secondary" style={{ fontSize: "11px", padding: "6px 12px", borderColor: "var(--error)", color: "var(--error)" }}>
+                                  🗑️ Delete Draft
+                                </button>
+                              )}
                               {isCE && task.workflowStage === "INITIATED" && (
                                 <button onClick={() => doAction("submit_to_se")} className="btn btn-primary" style={{ fontSize: "11px", padding: "6px 12px", backgroundColor: "var(--accent)", border: "none" }}>
                                   📤 Submit to Site Engineer
@@ -1411,9 +1989,68 @@ export default function ProjectWorkspace({
                         }
                         const stageOrder = ["INITIATED", "SE_EXECUTION", "CE_QC", "PM_APPROVAL", "CONSULTANT_REVIEW", "COMPLETED"];
                         const stageIdx = stageOrder.indexOf(co.workflowStage);
-                        const historyRows = (co.history || [])
-                          .slice()
-                          .reverse()
+                        const chronologicalHistory = (co.history || []).slice().reverse();
+
+                        const findLatestAction = (actions: string[]) => {
+                          for (let i = chronologicalHistory.length - 1; i >= 0; i--) {
+                            if (actions.includes(chronologicalHistory[i].action)) {
+                              return chronologicalHistory[i];
+                            }
+                          }
+                          return null;
+                        };
+
+                        const ceEntry =
+                          findLatestAction(["ce_approve_to_pm"]) ||
+                          findLatestAction(["submit_to_se"]) ||
+                          findLatestAction(["CREATE"]);
+                        const seEntry = findLatestAction(["se_submit_to_ce"]);
+                        const pmEntry = findLatestAction(["pm_approve"]);
+                        const consultantEntry = findLatestAction(["consultant_accept"]);
+
+                        const buildSigBlock = (
+                          roleTitle: string,
+                          statusLabel: string,
+                          entry: { actorName: string; actorRole: string; createdAt: string; action: string } | null,
+                          fallbackName?: string | null
+                        ) => {
+                          if (entry) {
+                            const signedDate = new Date(entry.createdAt).toLocaleString();
+                            const isFinalSign =
+                              entry.action === "ce_approve_to_pm" ||
+                              entry.action === "se_submit_to_ce" ||
+                              entry.action === "pm_approve" ||
+                              entry.action === "consultant_accept";
+                            const stampColor = isFinalSign ? "#047857" : "#4338ca";
+                            const stampBg = isFinalSign ? "#ecfdf5" : "#eef2ff";
+                            const stampBorder = isFinalSign ? "#10b981" : "#6366f1";
+                            const badgeText = isFinalSign ? statusLabel : "INITIATED";
+
+                            return `<div class="sig-card signed" style="border-color:${stampBorder}">
+                              <div class="sig-role">${escapeHtml(roleTitle)}</div>
+                              <div class="sig-stamp" style="color:${stampColor};border-color:${stampBorder};background:${stampBg}">✓ ${escapeHtml(badgeText)}</div>
+                              <div class="sig-cursive">${escapeHtml(entry.actorName)}</div>
+                              <div class="sig-line">
+                                <div class="sig-name">${escapeHtml(entry.actorName)}</div>
+                                <div class="sig-meta">${escapeHtml(entry.actorRole.replace(/_/g, " "))}</div>
+                                <div class="sig-date">Signed: ${escapeHtml(signedDate)}</div>
+                              </div>
+                            </div>`;
+                          }
+
+                          return `<div class="sig-card pending">
+                            <div class="sig-role">${escapeHtml(roleTitle)}</div>
+                            <div class="sig-stamp-pending">PENDING</div>
+                            <div class="sig-blank"></div>
+                            <div class="sig-line">
+                              <div class="sig-name">${fallbackName ? escapeHtml(fallbackName) : "______________________"}</div>
+                              <div class="sig-meta">Awaiting Approval</div>
+                              <div class="sig-date">Date: ____/____/______</div>
+                            </div>
+                          </div>`;
+                        };
+
+                        const historyRows = chronologicalHistory
                           .map((h) => `<tr>
                             <td>${escapeHtml(new Date(h.createdAt).toLocaleString())}</td>
                             <td>${escapeHtml(h.actorName)} (${escapeHtml(h.actorRole.replace(/_/g, " "))})</td>
@@ -1422,6 +2059,9 @@ export default function ProjectWorkspace({
                             <td>${escapeHtml(h.note || "—")}</td>
                           </tr>`)
                           .join("");
+
+                        const requesterFullName = `${co.requester.firstName} ${co.requester.lastName}`;
+                        const pmFallback = `${project.manager.firstName} ${project.manager.lastName}`;
 
                         win.document.write(`<!DOCTYPE html><html><head>
                           <title>Change Order — ${escapeHtml(co.title)}</title>
@@ -1437,10 +2077,20 @@ export default function ProjectWorkspace({
                             .sec-t{font-weight:700;font-size:13px;border-bottom:1px solid #ccc;padding-bottom:5px;margin-bottom:10px;text-transform:uppercase;letter-spacing:0.4px}
                             .wf{display:flex;gap:6px;flex-wrap:wrap}
                             .wf-s{padding:5px 10px;border-radius:4px;font-size:11px;font-weight:700}
-                            .sig{display:grid;grid-template-columns:repeat(4,1fr);gap:18px;margin-top:42px}
-                            .sig-b{border-top:1px solid #111;padding-top:6px;font-size:11px}
-                            .ftr{margin-top:36px;padding-top:10px;border-top:1px solid #ccc;font-size:10px;color:#666;display:flex;justify-content:space-between}
-                            @media print{body{margin:10px auto}}
+                            .sig{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:14px}
+                            .sig-card{border:1px solid #cbd5e1;border-radius:6px;padding:10px;display:flex;flex-direction:column;justify-content:space-between;min-height:150px;background:#fff;page-break-inside:avoid}
+                            .sig-card.pending{border-style:dashed;background:#fafafa}
+                            .sig-role{font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:0.3px;color:#0f172a;text-align:center}
+                            .sig-stamp{display:inline-block;margin:6px auto 2px;padding:2px 8px;border:1.5px solid #10b981;border-radius:4px;font-size:9px;font-weight:800;letter-spacing:0.8px;transform:rotate(-2deg)}
+                            .sig-stamp-pending{display:inline-block;margin:6px auto 2px;padding:2px 8px;border:1px dashed #94a3b8;border-radius:4px;font-size:9px;font-weight:700;letter-spacing:0.8px;color:#64748b}
+                            .sig-cursive{font-family:'Brush Script MT','Segoe Script','Lucida Handwriting',Georgia,serif;font-style:italic;font-size:20px;color:#1e3a8a;text-align:center;margin:6px 0 4px;line-height:1.1}
+                            .sig-blank{height:28px}
+                            .sig-line{border-top:1px solid #334155;padding-top:5px;text-align:center}
+                            .sig-name{font-size:11px;font-weight:700;color:#111}
+                            .sig-meta{font-size:9px;color:#475569;text-transform:uppercase;margin-top:1px}
+                            .sig-date{font-size:9px;color:#64748b;margin-top:2px}
+                            .ftr{margin-top:30px;padding-top:10px;border-top:1px solid #ccc;font-size:10px;color:#666;display:flex;justify-content:space-between}
+                            @media print{body{margin:10px auto;-webkit-print-color-adjust:exact;print-color-adjust:exact}}
                           </style></head><body>
                           <div class="hdr">
                             <div class="logo">🏗️ Construction Management System</div>
@@ -1456,7 +2106,7 @@ export default function ProjectWorkspace({
                             <tr><td>Location</td><td>${escapeHtml(project.location)}</td></tr>
                             <tr><td>Project Baseline Budget</td><td>$${Number(project.budget).toLocaleString()} (25% Max Gate: $${coBudgetThreshold.toLocaleString()})</td></tr>
                             <tr><td>Requested Amount</td><td><strong>$${Number(co.estimatedCost).toLocaleString()}</strong> (${escapeHtml(coPctOfBudget)}% of baseline budget)</td></tr>
-                            <tr><td>Requester</td><td>${escapeHtml(co.requester.firstName)} ${escapeHtml(co.requester.lastName)}${co.requester.role ? " · " + escapeHtml(co.requester.role.replace(/_/g, " ")) : ""}</td></tr>
+                            <tr><td>Requester</td><td>${escapeHtml(requesterFullName)}${co.requester.role ? " · " + escapeHtml(co.requester.role.replace(/_/g, " ")) : ""}</td></tr>
                             <tr><td>Approver</td><td>${co.approver ? escapeHtml(`${co.approver.firstName} ${co.approver.lastName}`) : "Pending"}</td></tr>
                             <tr><td>Pipeline Stage</td><td>${escapeHtml(coStageLabels[co.workflowStage] || co.workflowStage)}</td></tr>
                             <tr><td>Status</td><td>${escapeHtml(co.status.replace(/_/g, " "))}</td></tr>
@@ -1470,14 +2120,16 @@ export default function ProjectWorkspace({
                           <div class="sec"><div class="sec-t">Workflow Audit History</div>
                             ${historyRows ? `<table><thead><tr><th>Date/Time</th><th>Actor</th><th>Action</th><th>Transition</th><th>Note</th></tr></thead><tbody>${historyRows}</tbody></table>` : `<p style="font-size:12px;color:#666">No workflow history recorded.</p>`}
                           </div>
-                          <div class="sig">
-                            <div class="sig-b"><strong>Construction Engineer</strong><br/><br/>___________________<br/><small>Signature &amp; Date</small></div>
-                            <div class="sig-b"><strong>Site Engineer</strong><br/><br/>___________________<br/><small>Signature &amp; Date</small></div>
-                            <div class="sig-b"><strong>Project Manager</strong><br/><br/>___________________<br/><small>Signature &amp; Date</small></div>
-                            <div class="sig-b"><strong>Consultant</strong><br/><br/>___________________<br/><small>Signature &amp; Date</small></div>
+                          <div class="sec"><div class="sec-t">Approval Signatures &amp; Electronic Verification</div>
+                            <div class="sig">
+                              ${buildSigBlock("Construction Engineer", "VERIFIED", ceEntry, requesterFullName)}
+                              ${buildSigBlock("Site Engineer", "REVIEWED", seEntry)}
+                              ${buildSigBlock("Project Manager", "APPROVED", pmEntry, pmFallback)}
+                              ${buildSigBlock("Consultant", "ACCEPTED", consultantEntry)}
+                            </div>
                           </div>
                           <div class="ftr">
-                            <span>CMS Enterprise · Official Change Order Record</span>
+                            <span>CMS Enterprise · Official Change Order Record (Digitally Verified)</span>
                             <span>${escapeHtml(project.code)} · CO-${escapeHtml(co.id.slice(-8).toUpperCase())}</span>
                           </div>
                           </body></html>`);
@@ -2045,6 +2697,173 @@ export default function ProjectWorkspace({
                 })}
               </div>
             )}
+            {/* Withdrawal Vouchers Section */}
+            <div style={{ marginTop: "24px", borderTop: "1px solid var(--border)", paddingTop: "20px", display: "flex", flexDirection: "column", gap: "16px" }}>
+              <div>
+                <h4 style={{ fontSize: "16px", fontWeight: 700 }}>Material Withdrawal Vouchers</h4>
+                <p style={{ fontSize: "12px", color: "var(--text-secondary)", marginTop: "2px" }}>
+                  3-stage release pipeline: Site Engineer (Request) → Construction Engineer (Validate) → Project Manager (Authorize Release).
+                </p>
+              </div>
+
+              {isSE && project.materials.length > 0 && (
+                <form onSubmit={handleCreateVoucher} className="glass-panel" style={{ padding: "18px", border: "1px dashed var(--border)", display: "flex", flexDirection: "column", gap: "12px" }}>
+                  <span style={{ fontSize: "11px", fontWeight: 700, color: "var(--accent)", textTransform: "uppercase" }}>📤 Submit Withdrawal Voucher (Site Engineer)</span>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: "12px" }}>
+                    <select required value={voucherMaterialId} onChange={(e) => setVoucherMaterialId(e.target.value)} style={{ padding: "8px 10px", fontSize: "12px" }}>
+                      <option value="">Select allocated material...</option>
+                      {project.materials.map((m) => (
+                        <option key={m.material.id} value={m.material.id}>
+                          {m.material.name} (Rem: {Math.max(0, m.allocatedQty - m.consumedQty)} {m.material.unit})
+                        </option>
+                      ))}
+                    </select>
+                    <input type="number" step="any" min="0.01" required placeholder="Quantity" value={voucherQty} onChange={(e) => setVoucherQty(e.target.value)} style={{ padding: "8px 10px", fontSize: "12px" }} />
+                    <input type="text" placeholder="Purpose / work zone" value={voucherPurpose} onChange={(e) => setVoucherPurpose(e.target.value)} style={{ padding: "8px 10px", fontSize: "12px" }} />
+                  </div>
+                  <div>
+                    <button type="submit" disabled={isLoading} className="btn btn-primary" style={{ backgroundColor: "var(--accent)", border: "none", fontSize: "12px", padding: "7px 14px" }}>
+                      {isLoading ? "Submitting..." : "Submit Voucher"}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              <div className="glass-panel" style={{ padding: "18px" }}>
+                {vouchersLoading ? (
+                  <p style={{ fontSize: "12px", color: "var(--text-secondary)" }}>Loading vouchers...</p>
+                ) : vouchers.length === 0 ? (
+                  <p style={{ fontSize: "12px", color: "var(--text-muted)" }}>No withdrawal vouchers submitted for this project yet.</p>
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                    {vouchers.map((v) => {
+                      const vColor =
+                        v.status === "APPROVED" ? "var(--success)" :
+                        v.status === "REJECTED" ? "var(--error)" :
+                        v.status === "PENDING_PM" ? "#8b5cf6" : "#f59e0b";
+                      return (
+                        <div key={v.id} style={{ padding: "12px 14px", border: "1px solid var(--border)", borderRadius: "var(--radius-sm)", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
+                          <div>
+                            <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                              <strong style={{ fontSize: "13px" }}>{v.material.name} — {v.quantity} {v.material.unit}</strong>
+                              <span style={{ fontSize: "10px", fontWeight: 700, padding: "2px 8px", borderRadius: "var(--radius-full)", background: `${vColor}22`, color: vColor }}>
+                                {v.status.replace(/_/g, " ")}
+                              </span>
+                            </div>
+                            <div style={{ fontSize: "11px", color: "var(--text-secondary)", marginTop: "4px" }}>
+                              Requested by {v.requestedBy.firstName} {v.requestedBy.lastName}{v.purpose ? ` · ${v.purpose}` : ""}
+                            </div>
+                            {v.ceNotes && <div style={{ fontSize: "11px", color: "var(--text-muted)", marginTop: "2px" }}>CE Notes: {v.ceNotes}</div>}
+                            {v.pmNotes && <div style={{ fontSize: "11px", color: "var(--text-muted)", marginTop: "2px" }}>PM Notes: {v.pmNotes}</div>}
+                          </div>
+                          <div style={{ display: "flex", gap: "6px" }}>
+                            {isCE && v.status === "PENDING_CE" && (
+                              <>
+                                <button onClick={() => handleVoucherAction(v.id, "CE_APPROVE")} disabled={isLoading} className="btn btn-primary" style={{ fontSize: "11px", padding: "5px 10px", backgroundColor: "#22c55e", border: "none" }}>✅ Validate</button>
+                                <button onClick={() => handleVoucherAction(v.id, "CE_REJECT")} disabled={isLoading} className="btn btn-secondary" style={{ fontSize: "11px", padding: "5px 10px", borderColor: "var(--error)", color: "var(--error)" }}>✖ Reject</button>
+                              </>
+                            )}
+                            {isPM && currentUser.id === project.manager.id && v.status === "PENDING_PM" && (
+                              <>
+                                <button onClick={() => handleVoucherAction(v.id, "PM_APPROVE")} disabled={isLoading} className="btn btn-primary" style={{ fontSize: "11px", padding: "5px 10px", backgroundColor: "#22c55e", border: "none" }}>✅ Authorize Release</button>
+                                <button onClick={() => handleVoucherAction(v.id, "PM_REJECT")} disabled={isLoading} className="btn btn-secondary" style={{ fontSize: "11px", padding: "5px 10px", borderColor: "var(--error)", color: "var(--error)" }}>✖ Reject</button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Small-Item Procurement Section */}
+            <div style={{ marginTop: "24px", borderTop: "1px solid var(--border)", paddingTop: "20px", display: "flex", flexDirection: "column", gap: "16px" }}>
+              <div>
+                <h4 style={{ fontSize: "16px", fontWeight: 700 }}>Small-Item Procurement Requests</h4>
+                <p style={{ fontSize: "12px", color: "var(--text-secondary)", marginTop: "2px" }}>
+                  Pipeline: Site Engineer (Request) → Construction Engineer (Vet) → Project Manager (Approve) → Supply &amp; Logistics / Purchaser (Order &amp; Deliver).
+                </p>
+              </div>
+
+              {isSE && (
+                <form onSubmit={handleCreateProcurement} className="glass-panel" style={{ padding: "18px", border: "1px dashed var(--border)", display: "flex", flexDirection: "column", gap: "12px" }}>
+                  <span style={{ fontSize: "11px", fontWeight: 700, color: "var(--accent)", textTransform: "uppercase" }}>🛒 New Small-Item Request (Site Engineer)</span>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "12px" }}>
+                    <input type="text" required placeholder="Item name (e.g. Welding rods)" value={procItemName} onChange={(e) => setProcItemName(e.target.value)} style={{ padding: "8px 10px", fontSize: "12px" }} />
+                    <input type="number" step="any" min="0.01" required placeholder="Quantity" value={procQty} onChange={(e) => setProcQty(e.target.value)} style={{ padding: "8px 10px", fontSize: "12px" }} />
+                    <input type="text" required placeholder="Unit (pcs, boxes, kg)" value={procUnit} onChange={(e) => setProcUnit(e.target.value)} style={{ padding: "8px 10px", fontSize: "12px" }} />
+                    <input type="number" step="any" min="0" placeholder="Est. Cost ($) optional" value={procCost} onChange={(e) => setProcCost(e.target.value)} style={{ padding: "8px 10px", fontSize: "12px" }} />
+                  </div>
+                  <input type="text" placeholder="Justification / urgent need" value={procJustification} onChange={(e) => setProcJustification(e.target.value)} style={{ padding: "8px 10px", fontSize: "12px" }} />
+                  <div>
+                    <button type="submit" disabled={isLoading} className="btn btn-primary" style={{ backgroundColor: "var(--accent)", border: "none", fontSize: "12px", padding: "7px 14px" }}>
+                      {isLoading ? "Submitting..." : "Submit Procurement Request"}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              <div className="glass-panel" style={{ padding: "18px" }}>
+                {procurementsLoading ? (
+                  <p style={{ fontSize: "12px", color: "var(--text-secondary)" }}>Loading procurement requests...</p>
+                ) : procurements.length === 0 ? (
+                  <p style={{ fontSize: "12px", color: "var(--text-muted)" }}>No small-item procurement requests yet.</p>
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                    {procurements.map((pr) => {
+                      const pColor =
+                        pr.status === "DELIVERED" ? "var(--success)" :
+                        pr.status === "REJECTED" ? "var(--error)" :
+                        pr.status === "ORDERED" ? "#14b8a6" :
+                        pr.status === "APPROVED" ? "#3b82f6" :
+                        pr.status === "PENDING_PM" ? "#8b5cf6" : "#f59e0b";
+                      return (
+                        <div key={pr.id} style={{ padding: "12px 14px", border: "1px solid var(--border)", borderRadius: "var(--radius-sm)", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
+                          <div>
+                            <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                              <strong style={{ fontSize: "13px" }}>{pr.itemName} — {pr.quantity} {pr.unit}</strong>
+                              <span style={{ fontSize: "10px", fontWeight: 700, padding: "2px 8px", borderRadius: "var(--radius-full)", background: `${pColor}22`, color: pColor }}>
+                                {pr.status.replace(/_/g, " ")}
+                              </span>
+                            </div>
+                            <div style={{ fontSize: "11px", color: "var(--text-secondary)", marginTop: "4px" }}>
+                              Requested by {pr.requestedBy.firstName} {pr.requestedBy.lastName}
+                              {pr.estimatedCost !== null ? ` · Est. $${pr.estimatedCost.toLocaleString()}` : ""}
+                              {pr.orderRef ? ` · PO: ${pr.orderRef}` : ""}
+                            </div>
+                            {pr.justification && <div style={{ fontSize: "11px", color: "var(--text-muted)", marginTop: "2px" }}>{pr.justification}</div>}
+                            {pr.ceNotes && <div style={{ fontSize: "11px", color: "var(--text-muted)", marginTop: "2px" }}>CE Notes: {pr.ceNotes}</div>}
+                            {pr.pmNotes && <div style={{ fontSize: "11px", color: "var(--text-muted)", marginTop: "2px" }}>PM Notes: {pr.pmNotes}</div>}
+                          </div>
+                          <div style={{ display: "flex", gap: "6px" }}>
+                            {isCE && pr.status === "PENDING_CE" && (
+                              <>
+                                <button onClick={() => handleProcurementAction(pr.id, "CE_VET")} disabled={isLoading} className="btn btn-primary" style={{ fontSize: "11px", padding: "5px 10px", backgroundColor: "#22c55e", border: "none" }}>✅ Vet &amp; Forward</button>
+                                <button onClick={() => handleProcurementAction(pr.id, "CE_REJECT")} disabled={isLoading} className="btn btn-secondary" style={{ fontSize: "11px", padding: "5px 10px", borderColor: "var(--error)", color: "var(--error)" }}>✖ Reject</button>
+                              </>
+                            )}
+                            {isPM && currentUser.id === project.manager.id && pr.status === "PENDING_PM" && (
+                              <>
+                                <button onClick={() => handleProcurementAction(pr.id, "PM_APPROVE")} disabled={isLoading} className="btn btn-primary" style={{ fontSize: "11px", padding: "5px 10px", backgroundColor: "#22c55e", border: "none" }}>✅ Approve</button>
+                                <button onClick={() => handleProcurementAction(pr.id, "PM_REJECT")} disabled={isLoading} className="btn btn-secondary" style={{ fontSize: "11px", padding: "5px 10px", borderColor: "var(--error)", color: "var(--error)" }}>✖ Reject</button>
+                              </>
+                            )}
+                            {isHeadOffice && pr.status === "APPROVED" && (
+                              <button onClick={() => handleProcurementAction(pr.id, "MARK_ORDERED")} disabled={isLoading} className="btn btn-primary" style={{ fontSize: "11px", padding: "5px 10px", backgroundColor: "#14b8a6", border: "none" }}>🛒 Mark Ordered</button>
+                            )}
+                            {isHeadOffice && pr.status === "ORDERED" && (
+                              <button onClick={() => handleProcurementAction(pr.id, "MARK_DELIVERED")} disabled={isLoading} className="btn btn-primary" style={{ fontSize: "11px", padding: "5px 10px", backgroundColor: "#22c55e", border: "none" }}>📦 Confirm Delivery</button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
           </div>
         )}
 
@@ -2081,7 +2900,7 @@ export default function ProjectWorkspace({
         {/* DOCUMENTS — unified with category tabs */}
         {activeTab === "documents" && (
           <section className="glass-panel" style={{ padding: "24px" }}>
-            <ProjectDocuments projectId={project.id} initialDocuments={project.documents} canUpload={!isOE} />
+            <ProjectDocuments projectId={project.id} initialDocuments={project.documents} canUpload={!isOE} userRole={currentUser.role} />
           </section>
         )}
 
@@ -2095,7 +2914,7 @@ export default function ProjectWorkspace({
                 You can re-upload at any time to update the schedule.
               </p>
             </div>
-            <ScheduleUploader projectId={project.id} />
+            <ScheduleUploader projectId={project.id} initialSchedule={initialSchedule} />
           </section>
         )}
 
@@ -2106,8 +2925,8 @@ export default function ProjectWorkspace({
         <div style={{ position: "fixed", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.6)", backdropFilter: "blur(4px)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: "24px" }}>
           <div className="glass-panel" style={{ width: "100%", maxWidth: "480px", padding: "32px", margin: "auto", backgroundColor: "var(--bg-surface)", color: "var(--text-primary)" }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "20px" }}>
-              <h4 style={{ fontSize: "18px", fontWeight: 700 }}>Add Task / Work Order</h4>
-              <button style={{ background: "none", border: "none", fontSize: "20px", cursor: "pointer", color: "var(--text-secondary)" }} onClick={() => { setIsTaskModalOpen(false); setTaskFormError(""); }}>&times;</button>
+              <h4 style={{ fontSize: "18px", fontWeight: 700 }}>{editingTaskId ? "Edit Work Order" : "Add Task / Work Order"}</h4>
+              <button style={{ background: "none", border: "none", fontSize: "20px", cursor: "pointer", color: "var(--text-secondary)" }} onClick={() => { setIsTaskModalOpen(false); setEditingTaskId(null); setTaskFormError(""); }}>&times;</button>
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
               <div>
@@ -2137,14 +2956,14 @@ export default function ProjectWorkspace({
                 </div>
               )}
               <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", marginTop: "10px" }}>
-                <button type="button" className="btn btn-secondary" onClick={() => { setIsTaskModalOpen(false); setTaskFormError(""); }}>Cancel</button>
+                <button type="button" className="btn btn-secondary" onClick={() => { setIsTaskModalOpen(false); setEditingTaskId(null); setTaskFormError(""); }}>Cancel</button>
                 <button
                   type="button"
                   className="btn btn-primary"
                   style={{ backgroundColor: "var(--accent)", border: "none" }}
                   disabled={isLoading}
-                  onClick={handleCreateTask}
-                >{isLoading ? "Saving..." : "Save Work Order"}</button>
+                  onClick={handleSaveTask}
+                >{isLoading ? "Saving..." : editingTaskId ? "Save Changes" : "Save Work Order"}</button>
               </div>
             </div>
           </div>

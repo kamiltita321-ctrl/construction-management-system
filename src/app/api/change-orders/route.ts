@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { verifyApiAuth } from "@/lib/auth-server";
+import { verifyApiAuth, buildChildProjectScopeWhere, requireProjectAccess } from "@/lib/auth-server";
 import { Role, OrderStatus } from "@prisma/client";
 import { evaluateBudgetGate, isValidInternalUploadUrl } from "@/lib/change-order-utils";
 
@@ -11,24 +11,8 @@ export async function GET() {
     if (!auth.authorized) return auth.response;
 
     const { role, userId } = auth.session;
-    const isFieldEngineer =
-      role === Role.CONSTRUCTION_ENGINEER ||
-      role === Role.OFFICE_ENGINEER ||
-      role === Role.SITE_ENGINEER;
-
-    let whereClause: Record<string, unknown> = {};
-    if (isFieldEngineer) {
-      whereClause = {
-        OR: [
-          { project: { engineers: { some: { id: userId } } } },
-          { requesterId: userId },
-        ],
-      };
-    } else if (role === Role.PROJECT_MANAGER) {
-      whereClause = {
-        OR: [{ requesterId: userId }, { project: { managerId: userId } }],
-      };
-    }
+    // Strict project isolation: GM/DGM/VP see all; everyone else sees ONLY assigned projects
+    const whereClause = buildChildProjectScopeWhere(userId, role);
 
     const changeOrders = await prisma.changeOrder.findMany({
       where: whereClause,
@@ -125,6 +109,9 @@ export async function POST(req: NextRequest) {
     if (!project) {
       return NextResponse.json({ error: "Project not found" }, { status: 404 });
     }
+
+    const access = await requireProjectAccess(userId, role, projectId);
+    if (!access.allowed) return access.response;
 
     const actorName = `${firstName} ${lastName}`;
 

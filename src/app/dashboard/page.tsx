@@ -1,4 +1,4 @@
-import { requireAuth } from "@/lib/auth-server";
+import { requireAuth, buildProjectScopeWhere, buildChildProjectScopeWhere } from "@/lib/auth-server";
 import { prisma } from "@/lib/db";
 import { Role, ProjectStatus, OrderStatus } from "@prisma/client";
 import OverviewDashboard from "./OverviewDashboard";
@@ -12,17 +12,8 @@ export default async function DashboardPage() {
     role === Role.CONSTRUCTION_ENGINEER ||
     role === Role.SITE_ENGINEER;
 
-  // 1. Query projects scoped by role
-  let projectQuery: any;
-  if (role === Role.OFFICE_ENGINEER) {
-    projectQuery = { engineers: { some: { id: userId } } };
-  } else if (role === Role.CONSTRUCTION_ENGINEER || role === Role.SITE_ENGINEER) {
-    projectQuery = {}; // Matches project workspace fallback access for CE/SE
-  } else if (role === Role.PROJECT_MANAGER) {
-    projectQuery = { managerId: userId };
-  } else {
-    projectQuery = {}; // Admin, GM, DGM, VP see all
-  }
+  // 1. Query projects strictly by role & DB assignment (GM/DGM/VP see all)
+  const projectQuery: any = buildProjectScopeWhere(userId, role);
 
   const projects = await prisma.project.findMany({
     where: projectQuery,
@@ -46,21 +37,8 @@ export default async function DashboardPage() {
     return { name: p.name, budget: p.budget, status: p.status, progress: avgProgress };
   });
 
-  // 3. Pending tasks count & stage counters (strictly role-scoped)
-  let allScopedTaskQuery: any;
-  if (isFieldEngineer) {
-    allScopedTaskQuery = {
-      OR: [
-        { project: { engineers: { some: { id: userId } } } },
-        { creatorId: userId },
-        { assigneeId: userId },
-      ],
-    };
-  } else if (role === Role.PROJECT_MANAGER) {
-    allScopedTaskQuery = { project: { managerId: userId } };
-  } else {
-    allScopedTaskQuery = {};
-  }
+  // 3. Pending tasks count & stage counters (strict project isolation)
+  const allScopedTaskQuery: any = buildChildProjectScopeWhere(userId, role);
 
   const taskQuery: any = {
     ...allScopedTaskQuery,
@@ -115,15 +93,11 @@ export default async function DashboardPage() {
     myActionWoLabel = "Awaiting Consultant Review";
   }
 
-  // 4. Pending change orders
-  let coQuery: any;
-  if (isFieldEngineer) {
-    coQuery = { project: { engineers: { some: { id: userId } } }, status: OrderStatus.PENDING_APPROVAL };
-  } else if (role === Role.PROJECT_MANAGER) {
-    coQuery = { project: { managerId: userId }, status: OrderStatus.PENDING_APPROVAL };
-  } else {
-    coQuery = { status: OrderStatus.PENDING_APPROVAL };
-  }
+  // 4. Pending change orders (strict project isolation)
+  const coQuery: any = {
+    ...buildChildProjectScopeWhere(userId, role),
+    status: OrderStatus.PENDING_APPROVAL,
+  };
   const pendingChangeOrdersCount = await prisma.changeOrder.count({ where: coQuery });
 
   // 5. Low stock count

@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { verifyApiAuth, isExecutive } from "@/lib/auth-server";
+import { verifyApiAuth, hasGlobalProjectAccess, requireProjectAccess } from "@/lib/auth-server";
 import { Role } from "@prisma/client";
+import { activateProjectIfPlanning, checkAndCompleteProject } from "@/lib/project-status";
 
 // GET /api/projects/[id]/withdrawal-vouchers - Authorized list of withdrawal vouchers
 export async function GET(
@@ -28,10 +29,8 @@ export async function GET(
     }
 
     const canView =
-      isExecutive(role as Role) ||
+      hasGlobalProjectAccess(role) ||
       (role === Role.PROJECT_MANAGER && project.managerId === userId) ||
-      role === Role.CONSTRUCTION_ENGINEER ||
-      role === Role.SITE_ENGINEER ||
       project.engineers.some((e) => e.id === userId);
 
     if (!canView) {
@@ -74,6 +73,9 @@ export async function POST(
         { status: 403 }
       );
     }
+
+    const access = await requireProjectAccess(userId, role, id);
+    if (!access.allowed) return access.response;
 
     const body = await req.json();
     const { materialId, quantity, purpose } = body;
@@ -193,6 +195,9 @@ export async function PATCH(
 
     const { id } = await params;
     const { userId, role, firstName, lastName } = auth.session;
+    const access = await requireProjectAccess(userId, role, id);
+    if (!access.allowed) return access.response;
+
     const body = await req.json();
     const { voucherId, action, notes } = body;
 
@@ -383,6 +388,14 @@ export async function PATCH(
 
     if (!("ok" in txResult)) {
       return NextResponse.json({ error: txResult.error }, { status: txResult.status });
+    }
+
+    // Automatic project status lifecycle
+    if (action === "PM_APPROVE") {
+      await activateProjectIfPlanning(voucher.projectId, `Withdrawal voucher for "${voucher.material.name}" approved`);
+      await checkAndCompleteProject(voucher.projectId);
+    } else if (action === "CE_REJECT" || action === "PM_REJECT") {
+      await checkAndCompleteProject(voucher.projectId);
     }
 
     const updated = await prisma.withdrawalVoucher.findUnique({

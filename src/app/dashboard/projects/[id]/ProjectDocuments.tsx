@@ -21,6 +21,7 @@ interface ProjectDocumentsProps {
   initialDocuments: Document[];
   defaultFileType?: string;
   canUpload?: boolean;
+  userRole?: string;
 }
 
 const FILE_CATEGORIES = [
@@ -48,12 +49,18 @@ export default function ProjectDocuments({
   initialDocuments,
   defaultFileType = "DRAWING",
   canUpload = true,
+  userRole = "",
 }: ProjectDocumentsProps) {
+  const isExec = ["SYSTEM_ADMIN", "GENERAL_MANAGER", "DEPUTY_GENERAL_MANAGER", "VP_OF_CONSTRUCTION"].includes(userRole);
+  const isPM = userRole === "PROJECT_MANAGER";
   const router = useRouter();
   const [documents, setDocuments] = useState<Document[]>(initialDocuments);
   const [isUploading, setIsUploading] = useState(false);
   const [activeCategory, setActiveCategory] = useState("ALL");
   const [activeLevel, setActiveLevel] = useState<number | null>(null);
+  const [isUploadOpen, setIsUploadOpen] = useState(false);
+  const [searchInput, setSearchInput] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
 
   // Form state
   const [title, setTitle] = useState("");
@@ -84,8 +91,8 @@ export default function ProjectDocuments({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!file || !title || !fileType) {
-      setMessage({ type: "error", text: "Please provide a file, title, and category." });
+    if (!file || !title || !fileType || !referenceNumber.trim() || !documentDate) {
+      setMessage({ type: "error", text: "Please provide a file, title, category, unique reference number, and document date." });
       return;
     }
     setIsUploading(true);
@@ -114,6 +121,7 @@ export default function ProjectDocuments({
         if (fileInput) fileInput.value = "";
         setDocuments([data.document, ...documents]);
         setActiveCategory(fileType);
+        setIsUploadOpen(false);
         router.refresh();
       } else {
         setMessage({ type: "error", text: data.error || "Failed to upload file." });
@@ -132,34 +140,78 @@ export default function ProjectDocuments({
 
   const levelFiltered = activeLevel === null ? filtered : filtered.filter(d => (d.confidentialityLevel ?? 3) === activeLevel);
 
+  const normalizedSearch = searchQuery.trim().toLowerCase();
+  const visibleDocuments = !normalizedSearch
+    ? levelFiltered
+    : levelFiltered.filter((d) =>
+        d.title.toLowerCase().includes(normalizedSearch) ||
+        (d.referenceNumber || "").toLowerCase().includes(normalizedSearch) ||
+        d.uploadedBy.toLowerCase().includes(normalizedSearch) ||
+        d.fileType.toLowerCase().includes(normalizedSearch)
+      );
+
   const countFor = (type: string) =>
     type === "ALL" ? documents.length : documents.filter(d => d.fileType === type).length;
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "24px" }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
 
       {/* Header */}
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
         <div>
-          <h4 style={{ fontSize: "16px", fontWeight: 700 }}>Project Documents & Files</h4>
+          <h4 style={{ fontSize: "16px", fontWeight: 700 }}>Project Documents &amp; Files</h4>
           <p style={{ fontSize: "12px", color: "var(--text-secondary)", marginTop: "2px" }}>
             Upload drawings, photos, contracts, and reports. Files are displayed by category.
           </p>
         </div>
-        <span style={{ fontSize: "12px", color: "var(--text-secondary)", fontWeight: 600 }}>
-          {documents.length} file{documents.length !== 1 ? "s" : ""} total
-        </span>
+        <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+          <span style={{ fontSize: "12px", color: "var(--text-secondary)", fontWeight: 600 }}>
+            {documents.length} file{documents.length !== 1 ? "s" : ""} total
+          </span>
+          {canUpload && (
+            <button
+              type="button"
+              onClick={() => setIsUploadOpen((prev) => !prev)}
+              className="btn btn-primary"
+              title={isUploadOpen ? "Minimize upload form" : "Upload new file"}
+              style={{
+                background: isUploadOpen ? "rgba(255,255,255,0.08)" : "var(--accent)",
+                border: isUploadOpen ? "1px solid var(--border)" : "none",
+                padding: "7px 14px",
+                fontSize: "13px",
+                fontWeight: 700,
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "6px",
+              }}
+            >
+              <span style={{ fontSize: "16px", lineHeight: 1 }}>{isUploadOpen ? "−" : "+"}</span>
+              <span>{isUploadOpen ? "Minimize" : "Upload File"}</span>
+            </button>
+          )}
+        </div>
       </div>
 
-      {canUpload && (
+      {/* Collapsible Upload Form — shown only when + button is clicked */}
+      {canUpload && isUploadOpen && (
         <form
           onSubmit={handleSubmit}
           className="glass-panel"
-          style={{ padding: "20px", border: "1px dashed var(--border)", marginBottom: "32px" }}
+          style={{ padding: "20px", border: "1px dashed var(--border)" }}
         >
-          <span style={{ display: "block", fontSize: "12px", fontWeight: 700, color: "var(--accent)", marginBottom: "14px", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-            📤 Upload New File
-          </span>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px" }}>
+            <span style={{ display: "block", fontSize: "12px", fontWeight: 700, color: "var(--accent)", textTransform: "uppercase", letterSpacing: "0.5px" }}>
+              📤 Upload New File
+            </span>
+            <button
+              type="button"
+              onClick={() => setIsUploadOpen(false)}
+              style={{ background: "none", border: "none", color: "var(--text-secondary)", cursor: "pointer", fontSize: "18px", lineHeight: 1 }}
+              title="Minimize form"
+            >
+              &times;
+            </button>
+          </div>
           <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "16px" }}>
               <div>
@@ -177,19 +229,19 @@ export default function ProjectDocuments({
                 </select>
               </div>
               <div>
-                <label htmlFor="doc-ref" style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "var(--text-secondary)", marginBottom: "6px" }}>Reference Number</label>
-                <input id="doc-ref" type="text" placeholder="e.g. DWG-001-REV2" style={{ width: "100%", padding: "8px 12px" }} value={referenceNumber} onChange={(e) => setReferenceNumber(e.target.value)} />
+                <label htmlFor="doc-ref" style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "var(--text-secondary)", marginBottom: "6px" }}>Reference Number *</label>
+                <input id="doc-ref" type="text" required placeholder="e.g. DWG-001-REV2" style={{ width: "100%", padding: "8px 12px" }} value={referenceNumber} onChange={(e) => setReferenceNumber(e.target.value)} />
               </div>
               <div>
-                <label htmlFor="doc-date" style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "var(--text-secondary)", marginBottom: "6px" }}>Document Date</label>
-                <input id="doc-date" type="date" style={{ width: "100%", padding: "8px 12px" }} value={documentDate} onChange={(e) => setDocumentDate(e.target.value)} />
+                <label htmlFor="doc-date" style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "var(--text-secondary)", marginBottom: "6px" }}>Document Date *</label>
+                <input id="doc-date" type="date" required style={{ width: "100%", padding: "8px 12px" }} value={documentDate} onChange={(e) => setDocumentDate(e.target.value)} />
               </div>
               <div style={{ gridColumn: "1 / -1" }}>
                 <label htmlFor="doc-level" style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "var(--text-secondary)", marginBottom: "6px" }}>Confidentiality Level *</label>
                 <select id="doc-level" value={confidentialityLevel} onChange={(e) => setConfidentialityLevel(parseInt(e.target.value))} style={{ width: "100%", padding: "8px 12px" }}>
                   <option value={3}>🟢 Level 3 — Shared (all team members)</option>
-                  <option value={2}>🟡 Level 2 — Restricted (PM and above)</option>
-                  <option value={1}>🔴 Level 1 — Confidential (Head Office only)</option>
+                  {(isExec || isPM) && <option value={2}>🟡 Level 2 — Restricted (PM and above)</option>}
+                  {isExec && <option value={1}>🔴 Level 1 — Confidential (Head Office only)</option>}
                 </select>
               </div>
             </div>
@@ -224,6 +276,47 @@ export default function ProjectDocuments({
           </div>
         </form>
       )}
+
+      {/* Search bar + Search button */}
+      <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+        <input
+          type="text"
+          placeholder="Search files by title, reference #, uploader, or type..."
+          value={searchInput}
+          onChange={(e) => {
+            setSearchInput(e.target.value);
+            if (!e.target.value.trim()) setSearchQuery("");
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              setSearchQuery(searchInput);
+            }
+          }}
+          style={{ flex: "1 1 240px", padding: "8px 12px", fontSize: "13px" }}
+        />
+        <button
+          type="button"
+          onClick={() => setSearchQuery(searchInput)}
+          className="btn btn-primary"
+          style={{ background: "var(--accent)", border: "none", padding: "8px 14px", fontSize: "12px", fontWeight: 600 }}
+        >
+          🔍 Search
+        </button>
+        {(searchInput || searchQuery) && (
+          <button
+            type="button"
+            onClick={() => {
+              setSearchInput("");
+              setSearchQuery("");
+            }}
+            className="btn btn-secondary"
+            style={{ padding: "8px 12px", fontSize: "12px" }}
+          >
+            Clear
+          </button>
+        )}
+      </div>
 
       {/* Category filter tabs */}
       <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", borderBottom: "1px solid var(--border)", paddingBottom: "8px" }}>
@@ -266,19 +359,21 @@ export default function ProjectDocuments({
       </div>
 
       {/* File list / Photo grid */}
-      {filtered.length === 0 ? (
+      {visibleDocuments.length === 0 ? (
         <div style={{ textAlign: "center", padding: "40px", color: "var(--text-muted)" }}>
           <div style={{ fontSize: "36px", marginBottom: "8px" }}>
             {FILE_CATEGORIES.find(c => c.type === activeCategory)?.icon ?? "📁"}
           </div>
           <p style={{ fontSize: "13px" }}>
-            No {activeCategory === "ALL" ? "files" : FILE_CATEGORIES.find(c => c.type === activeCategory)?.label.toLowerCase()} uploaded yet.
+            {searchQuery.trim()
+              ? `No files match "${searchQuery.trim()}".`
+              : `No ${activeCategory === "ALL" ? "files" : FILE_CATEGORIES.find(c => c.type === activeCategory)?.label.toLowerCase()} uploaded yet.`}
           </p>
         </div>
       ) : activeCategory === "IMAGE" ? (
         /* Photo grid for images */
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))", gap: "16px" }}>
-          {filtered.map((doc) => (
+          {visibleDocuments.map((doc) => (
             <div
               key={doc.id}
               className="glass-panel"
@@ -307,7 +402,7 @@ export default function ProjectDocuments({
       ) : (
         /* Standard list for other file types */
         <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-          {filtered.map((doc) => (
+          {visibleDocuments.map((doc) => (
             <div
               key={doc.id}
               style={{
@@ -328,6 +423,9 @@ export default function ProjectDocuments({
                     }}>
                       {doc.fileType}
                     </span>
+                    {doc.referenceNumber && <span style={{ marginRight: "8px", fontWeight: 600, color: "var(--accent)" }}>Ref: {doc.referenceNumber}</span>}
+                    {doc.documentDate && <span style={{ marginRight: "8px" }}>Date: {doc.documentDate}</span>}
+                    <span style={{ marginRight: "8px" }}>L{doc.confidentialityLevel ?? 3}</span>
                     By {doc.uploadedBy} · {formatBytes(doc.fileSize)} · {new Date(doc.createdAt).toLocaleDateString()}
                   </div>
                 </div>

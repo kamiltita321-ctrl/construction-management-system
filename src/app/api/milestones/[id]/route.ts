@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { verifyApiAuth } from "@/lib/auth-server";
+import { verifyApiAuth, hasGlobalProjectAccess } from "@/lib/auth-server";
 import { Role } from "@prisma/client";
+import { checkAndCompleteProject } from "@/lib/project-status";
 
 // Helper to check access for a milestone
 async function checkMilestoneAccess(userId: string, role: Role, milestoneId: string) {
@@ -12,11 +13,8 @@ async function checkMilestoneAccess(userId: string, role: Role, milestoneId: str
 
   if (!milestone) return { exists: false };
 
-  const isAuthorized = 
-    role === Role.SYSTEM_ADMIN ||
-    role === Role.GENERAL_MANAGER ||
-    role === Role.DEPUTY_GENERAL_MANAGER ||
-    role === Role.VP_OF_CONSTRUCTION ||
+  const isAuthorized =
+    hasGlobalProjectAccess(role) ||
     (role === Role.PROJECT_MANAGER && milestone.project.managerId === userId);
 
   return { exists: true, isAuthorized, milestone };
@@ -55,6 +53,10 @@ export async function PUT(
         isCompleted,
       }
     });
+
+    if (isCompleted === true) {
+      await checkAndCompleteProject(access.milestone!.projectId);
+    }
 
     return NextResponse.json({ milestone: updatedMilestone });
   } catch (error: any) {

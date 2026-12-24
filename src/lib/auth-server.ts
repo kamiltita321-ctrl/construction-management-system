@@ -1,6 +1,7 @@
 import { getSession } from "./session";
 import { redirect } from "next/navigation";
 import { Role } from "@prisma/client";
+import { prisma } from "./db";
 
 /**
  * Guards Server Components and Layouts.
@@ -54,13 +55,109 @@ export async function verifyApiAuth(allowedRoles?: Role[]) {
   };
 }
 
-/** Head Office leadership roles — full system access */
-export const EXECUTIVE_ROLES: Role[] = [
-  Role.SYSTEM_ADMIN,
+/**
+ * Roles exempt from per-project isolation (cross-project executive oversight):
+ * General Manager, Deputy General Manager, and VP of Construction ONLY.
+ */
+export const GLOBAL_PROJECT_ROLES: Role[] = [
   Role.GENERAL_MANAGER,
   Role.DEPUTY_GENERAL_MANAGER,
   Role.VP_OF_CONSTRUCTION,
 ];
+
+/** Head Office leadership roles — full system access (includes SYSTEM_ADMIN) */
+export const EXECUTIVE_ROLES: Role[] = [
+  Role.SYSTEM_ADMIN,
+  ...GLOBAL_PROJECT_ROLES,
+];
+
+export function hasGlobalProjectAccess(role: string): boolean {
+  return GLOBAL_PROJECT_ROLES.includes(role as Role);
+}
+
+/**
+ * Returns a Prisma `where` clause that restricts Project queries to only projects
+ * the user is explicitly assigned to in the database (unless GM, DGM, or VP).
+ */
+export function buildProjectScopeWhere(userId: string, role: string): Record<string, unknown> {
+  if (hasGlobalProjectAccess(role)) {
+    return {};
+  }
+  if (role === Role.PROJECT_MANAGER) {
+    return { managerId: userId };
+  }
+  return {
+    OR: [
+      { managerId: userId },
+      { engineers: { some: { id: userId } } },
+    ],
+  };
+}
+
+/**
+ * Returns a Prisma `where` clause for child models that have a `project` relation.
+ */
+export function buildChildProjectScopeWhere(userId: string, role: string): Record<string, unknown> {
+  if (hasGlobalProjectAccess(role)) {
+    return {};
+  }
+  if (role === Role.PROJECT_MANAGER) {
+    return { project: { managerId: userId } };
+  }
+  return {
+    project: {
+      OR: [
+        { managerId: userId },
+        { engineers: { some: { id: userId } } },
+      ],
+    },
+  };
+}
+
+/**
+ * Checks in the database whether the given user is explicitly assigned to `projectId`
+ * (or holds a global oversight role: GM, DGM, VP of Construction).
+ */
+export async function canUserAccessProject(
+  userId: string,
+  role: string,
+  projectId: string
+): Promise<boolean> {
+  if (hasGlobalProjectAccess(role)) {
+    return true;
+  }
+  const project = await prisma.project.findFirst({
+    where: {
+      id: projectId,
+      OR: [
+        { managerId: userId },
+        { engineers: { some: { id: userId } } },
+      ],
+    },
+    select: { id: true },
+  });
+  return !!project;
+}
+
+/**
+ * API helper that checks project isolation and returns a 403 Response if denied.
+ */
+export async function requireProjectAccess(userId: string, role: string, projectId: string) {
+  const allowed = await canUserAccessProject(userId, role, projectId);
+  if (!allowed) {
+    return {
+      allowed: false as const,
+      response: new Response(
+        JSON.stringify({ error: "Forbidden. You are not assigned to this project." }),
+        {
+          status: 403,
+          headers: { "Content-Type": "application/json" },
+        }
+      ),
+    };
+  }
+  return { allowed: true as const };
+}
 
 /** All field/office roles that are project-scoped (non-executive) */
 export const FIELD_ROLES: Role[] = [

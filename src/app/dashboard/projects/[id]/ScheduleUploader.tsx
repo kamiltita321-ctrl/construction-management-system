@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback, useRef } from "react";
+import { useState, useCallback, useRef, useEffect } from "react";
 
 interface ParsedSchedule {
   wbs: any[];
@@ -38,6 +38,26 @@ export default function ScheduleUploader({ projectId, initialSchedule }: Schedul
   const [isProcessing, setIsProcessing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Load saved schedule from DB on mount so it persists across page reloads
+  useEffect(() => {
+    if (initialSchedule) return;
+    fetch(`/api/projects/${projectId}/schedule`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.schedule) {
+          setSchedule({
+            wbs: (data.schedule.parsedWbs as any[]) || [],
+            resources: (data.schedule.parsedResources as any[]) || [],
+            budget: (data.schedule.parsedBudget as any[]) || [],
+          });
+          setFileName(data.schedule.fileName || "");
+          setUploadedBy(data.schedule.uploadedBy || "");
+          setLastUpdated(data.schedule.updatedAt || "");
+        }
+      })
+      .catch((err) => console.error("Failed to load saved schedule:", err));
+  }, [projectId, initialSchedule]);
 
   const parseExcel = async (file: File) => {
     setIsProcessing(true);
@@ -91,6 +111,8 @@ export default function ScheduleUploader({ projectId, initialSchedule }: Schedul
       if (res.ok && data.schedule) {
         setUploadedBy(data.schedule.uploadedBy || "");
         setLastUpdated(data.schedule.updatedAt || new Date().toISOString());
+      } else {
+        setError(data?.error || "Failed to save schedule to the database.");
       }
     } catch (err: any) {
       console.error("Schedule parse error:", err);

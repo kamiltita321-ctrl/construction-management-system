@@ -1,4 +1,4 @@
-import { requireAuth } from "@/lib/auth-server";
+import { requireAuth, buildProjectScopeWhere, buildChildProjectScopeWhere } from "@/lib/auth-server";
 import { prisma } from "@/lib/db";
 import { Role } from "@prisma/client";
 import TasksDashboard from "./TasksDashboard";
@@ -7,109 +7,35 @@ export default async function TasksPage() {
   const session = await requireAuth();
   const { role, userId } = session;
 
-  const isFieldEngineer =
-    role === Role.OFFICE_ENGINEER ||
-    role === Role.CONSTRUCTION_ENGINEER ||
-    role === Role.SITE_ENGINEER;
+  // Strict project isolation: GM/DGM/VP see all; everyone else sees ONLY assigned projects
+  const childScope = buildChildProjectScopeWhere(userId, role);
 
-  // 1. Fetch Work Orders (Tasks) matching permissions
-  let tasks;
-  if (isFieldEngineer) {
-    tasks = await prisma.task.findMany({
-      where: {
-        OR: [
-          { project: { engineers: { some: { id: userId } } } },
-          { creatorId: userId },
-          { assigneeId: userId },
-        ],
-      },
-      include: {
-        project: { select: { name: true, code: true } },
-        assignee: { select: { firstName: true, lastName: true } },
-      },
-      orderBy: { dueDate: "asc" },
-    });
-  } else if (role === Role.PROJECT_MANAGER) {
-    tasks = await prisma.task.findMany({
-      where: {
-        project: { managerId: userId },
-      },
-      include: {
-        project: { select: { name: true, code: true } },
-        assignee: { select: { firstName: true, lastName: true } },
-      },
-      orderBy: { dueDate: "asc" },
-    });
-  } else {
-    tasks = await prisma.task.findMany({
-      include: {
-        project: { select: { name: true, code: true } },
-        assignee: { select: { firstName: true, lastName: true } },
-      },
-      orderBy: { dueDate: "asc" },
-    });
-  }
+  // 1. Fetch Work Orders (Tasks) matching project isolation
+  const tasks = await prisma.task.findMany({
+    where: childScope,
+    include: {
+      project: { select: { name: true, code: true } },
+      assignee: { select: { firstName: true, lastName: true } },
+    },
+    orderBy: { dueDate: "asc" },
+  });
 
-  // 2. Fetch Change Orders matching permissions
-  let changeOrders;
-  if (isFieldEngineer) {
-    changeOrders = await prisma.changeOrder.findMany({
-      where: {
-        OR: [
-          { project: { engineers: { some: { id: userId } } } },
-          { requesterId: userId },
-        ],
-      },
-      include: {
-        project: { select: { name: true, code: true, budget: true } },
-        requester: { select: { firstName: true, lastName: true } },
-        approver: { select: { firstName: true, lastName: true } },
-      },
-      orderBy: { createdAt: "desc" },
-    });
-  } else if (role === Role.PROJECT_MANAGER) {
-    changeOrders = await prisma.changeOrder.findMany({
-      where: {
-        OR: [
-          { requesterId: userId },
-          { project: { managerId: userId } },
-        ],
-      },
-      include: {
-        project: { select: { name: true, code: true, budget: true } },
-        requester: { select: { firstName: true, lastName: true } },
-        approver: { select: { firstName: true, lastName: true } },
-      },
-      orderBy: { createdAt: "desc" },
-    });
-  } else {
-    changeOrders = await prisma.changeOrder.findMany({
-      include: {
-        project: { select: { name: true, code: true, budget: true } },
-        requester: { select: { firstName: true, lastName: true } },
-        approver: { select: { firstName: true, lastName: true } },
-      },
-      orderBy: { createdAt: "desc" },
-    });
-  }
+  // 2. Fetch Change Orders matching project isolation
+  const changeOrders = await prisma.changeOrder.findMany({
+    where: childScope,
+    include: {
+      project: { select: { name: true, code: true, budget: true } },
+      requester: { select: { firstName: true, lastName: true } },
+      approver: { select: { firstName: true, lastName: true } },
+    },
+    orderBy: { createdAt: "desc" },
+  });
 
-  // 3. Fetch active projects list for options
-  let projects;
-  if (role === Role.OFFICE_ENGINEER) {
-    projects = await prisma.project.findMany({
-      where: { engineers: { some: { id: userId } } },
-      select: { id: true, name: true, code: true },
-    });
-  } else if (role === Role.PROJECT_MANAGER) {
-    projects = await prisma.project.findMany({
-      where: { managerId: userId },
-      select: { id: true, name: true, code: true },
-    });
-  } else {
-    projects = await prisma.project.findMany({
-      select: { id: true, name: true, code: true },
-    });
-  }
+  // 3. Fetch active projects list strictly scoped to assigned projects
+  const projects = await prisma.project.findMany({
+    where: buildProjectScopeWhere(userId, role),
+    select: { id: true, name: true, code: true },
+  });
 
   // 4. Fetch Site Engineers list for Work Order assignment
   const engineers = await prisma.user.findMany({

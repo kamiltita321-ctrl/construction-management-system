@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { verifyApiAuth, isExecutive } from "@/lib/auth-server";
+import { verifyApiAuth, hasGlobalProjectAccess } from "@/lib/auth-server";
 import { Role, OrderStatus } from "@prisma/client";
 
 // GET /api/notifications - Get role-scoped system alerts + persisted workflow notifications
@@ -10,11 +10,7 @@ export async function GET(_req: NextRequest) {
     if (!auth.authorized) return auth.response;
 
     const { role, userId } = auth.session;
-    const isFieldEngineer =
-      role === Role.OFFICE_ENGINEER ||
-      role === Role.CONSTRUCTION_ENGINEER ||
-      role === Role.SITE_ENGINEER;
-    const isExec = isExecutive(role as Role);
+    const isExec = hasGlobalProjectAccess(role);
 
     const alerts: Array<{
       id: string;
@@ -109,9 +105,8 @@ export async function GET(_req: NextRequest) {
     threeDaysFromNow.setDate(threeDaysFromNow.getDate() + 3);
 
     let pendingTasksQuery: Record<string, unknown>;
-    if (isFieldEngineer) {
+    if (isExec) {
       pendingTasksQuery = {
-        OR: [{ assigneeId: userId }, { creatorId: userId }],
         status: { not: OrderStatus.COMPLETED },
         dueDate: { lte: threeDaysFromNow },
       };
@@ -123,6 +118,7 @@ export async function GET(_req: NextRequest) {
       };
     } else {
       pendingTasksQuery = {
+        project: { engineers: { some: { id: userId } } },
         status: { not: OrderStatus.COMPLETED },
         dueDate: { lte: threeDaysFromNow },
       };

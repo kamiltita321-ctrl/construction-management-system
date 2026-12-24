@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { verifyApiAuth } from "@/lib/auth-server";
+import { verifyApiAuth, buildProjectScopeWhere, GLOBAL_PROJECT_ROLES } from "@/lib/auth-server";
 import { Role } from "@prisma/client";
 
 // GET /api/projects - List projects
@@ -10,41 +10,16 @@ export async function GET() {
     if (!auth.authorized) return auth.response;
 
     const { role, userId } = auth.session;
-    let projects;
-
-    // Filter projects based on user roles
-    if (role === Role.OFFICE_ENGINEER) {
-      projects = await prisma.project.findMany({
-        where: {
-          engineers: {
-            some: { id: userId },
-          },
+    // Filter projects strictly: only GM, DGM, VP see all; everyone else sees ONLY assigned projects
+    const projects = await prisma.project.findMany({
+      where: buildProjectScopeWhere(userId, role),
+      include: {
+        manager: {
+          select: { firstName: true, lastName: true, email: true },
         },
-        include: {
-          manager: {
-            select: { firstName: true, lastName: true, email: true },
-          },
-        },
-      });
-    } else if (role === Role.PROJECT_MANAGER) {
-      projects = await prisma.project.findMany({
-        where: { managerId: userId },
-        include: {
-          manager: {
-            select: { firstName: true, lastName: true, email: true },
-          },
-        },
-      });
-    } else {
-      // Admins, GMs, DGMs, VPs can see all projects
-      projects = await prisma.project.findMany({
-        include: {
-          manager: {
-            select: { firstName: true, lastName: true, email: true },
-          },
-        },
-      });
-    }
+      },
+      orderBy: { startDate: "desc" },
+    });
 
     return NextResponse.json({ projects });
   } catch (error: any) {
@@ -56,14 +31,7 @@ export async function GET() {
 // POST /api/projects - Create project
 export async function POST(req: NextRequest) {
   try {
-    const allowedRoles: Role[] = [
-      Role.SYSTEM_ADMIN,
-      Role.GENERAL_MANAGER,
-      Role.DEPUTY_GENERAL_MANAGER,
-      Role.VP_OF_CONSTRUCTION,
-    ];
-    
-    const auth = await verifyApiAuth(allowedRoles);
+    const auth = await verifyApiAuth(GLOBAL_PROJECT_ROLES);
     if (!auth.authorized) return auth.response;
 
     const body = await req.json();

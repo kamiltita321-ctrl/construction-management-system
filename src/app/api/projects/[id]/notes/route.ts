@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { verifyApiAuth } from "@/lib/auth-server";
+import { verifyApiAuth, requireProjectAccess } from "@/lib/auth-server";
 import { Role } from "@prisma/client";
 
 // GET /api/projects/[id]/notes - Fetch notes for a project workspace (role-sandboxed)
@@ -13,7 +13,10 @@ export async function GET(
     if (!auth.authorized) return auth.response;
 
     const { id } = await params;
-    const { role } = auth.session;
+    const { role, userId } = auth.session;
+
+    const access = await requireProjectAccess(userId, role, id);
+    if (!access.allowed) return access.response;
 
     // Filter notes: only return notes authored by users who have the same system role as the current user
     const notes = await prisma.projectNote.findMany({
@@ -46,7 +49,10 @@ export async function POST(
     if (!auth.authorized) return auth.response;
 
     const { id } = await params;
-    const { userId } = auth.session;
+    const { userId, role } = auth.session;
+
+    const access = await requireProjectAccess(userId, role, id);
+    if (!access.allowed) return access.response;
     const body = await req.json();
     const { title, content } = body;
 

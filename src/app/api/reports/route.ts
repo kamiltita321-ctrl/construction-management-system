@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { verifyApiAuth } from "@/lib/auth-server";
+import { verifyApiAuth, buildChildProjectScopeWhere, requireProjectAccess } from "@/lib/auth-server";
 import { Role } from "@prisma/client";
+import { activateProjectIfPlanning } from "@/lib/project-status";
 
 // GET /api/reports - Fetch daily reports for projects
 export async function GET(req: NextRequest) {
@@ -13,58 +14,21 @@ export async function GET(req: NextRequest) {
     const url = new URL(req.url);
     const projectId = url.searchParams.get("projectId");
 
-    let reports;
-    if (role === Role.OFFICE_ENGINEER || role === Role.CONSTRUCTION_ENGINEER) {
-      // Field engineers see reports they submitted, OR approved reports for their assigned projects
-      reports = await prisma.dailyReport.findMany({
-        where: {
-          OR: [
-            { submitterId: userId },
-            {
-              project: { engineers: { some: { id: userId } } },
-              isApproved: true,
-            },
-          ],
-          projectId: projectId || undefined,
-        },
-        include: {
-          project: { select: { id: true, name: true, code: true } },
-          submitter: { select: { firstName: true, lastName: true } },
-          materialUsage: true,
-          photos: true,
-        },
-        orderBy: { reportDate: "desc" },
-      });
-    } else if (role === Role.PROJECT_MANAGER) {
-      // PMs see reports on projects they manage
-      reports = await prisma.dailyReport.findMany({
-        where: {
-          project: { managerId: userId },
-          projectId: projectId || undefined,
-        },
-        include: {
-          project: { select: { id: true, name: true, code: true } },
-          submitter: { select: { firstName: true, lastName: true } },
-          materialUsage: true,
-          photos: true,
-        },
-        orderBy: { reportDate: "desc" },
-      });
-    } else {
-      // Executives/Admins see all reports
-      reports = await prisma.dailyReport.findMany({
-        where: {
-          projectId: projectId || undefined,
-        },
-        include: {
-          project: { select: { id: true, name: true, code: true } },
-          submitter: { select: { firstName: true, lastName: true } },
-          materialUsage: true,
-          photos: true,
-        },
-        orderBy: { reportDate: "desc" },
-      });
-    }
+    // Strict project isolation: GM/DGM/VP see all; everyone else sees ONLY assigned projects
+    const scopeWhere = buildChildProjectScopeWhere(userId, role);
+    const reports = await prisma.dailyReport.findMany({
+      where: {
+        ...scopeWhere,
+        ...(projectId ? { projectId } : {}),
+      },
+      include: {
+        project: { select: { id: true, name: true, code: true } },
+        submitter: { select: { firstName: true, lastName: true } },
+        materialUsage: true,
+        photos: true,
+      },
+      orderBy: { reportDate: "desc" },
+    });
 
     return NextResponse.json({ reports });
   } catch (error: any) {
@@ -73,7 +37,7 @@ export async function GET(req: NextRequest) {
   }
 }
 
-// POST /api/reports - Create new Daily Report (Office Engineer submits)
+// POST /api/reports - Create new Daily Report (Site Engineer / Office Engineer submits)
 export async function POST(req: NextRequest) {
   try {
     const auth = await verifyApiAuth();
@@ -81,10 +45,10 @@ export async function POST(req: NextRequest) {
 
     const { role, userId } = auth.session;
 
-    // Only Office Engineers can submit daily site reports
-    if (role !== Role.OFFICE_ENGINEER) {
+    // Spec §4: Site Engineer (or Office Engineer) encodes daily site reports
+    if (role !== Role.SITE_ENGINEER && role !== Role.OFFICE_ENGINEER) {
       return NextResponse.json(
-        { error: "Access denied. Only Office Engineers can submit daily reports." },
+        { error: "Access denied. Only Site Engineers or Office Engineers can submit daily reports." },
         { status: 403 }
       );
     }
@@ -98,6 +62,9 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
+
+    const access = await requireProjectAccess(userId, role, projectId);
+    if (!access.allowed) return access.response;
 
     const parsedDate = new Date(reportDate);
 
@@ -169,6 +136,9 @@ export async function POST(req: NextRequest) {
 
       return report;
     });
+
+    // Automatically move project from PLANNING to ACTIVE on first daily report
+    await activateProjectIfPlanning(projectId, "First daily site report submitted");
 
     return NextResponse.json({ report: result }, { status: 201 });
   } catch (error: any) {

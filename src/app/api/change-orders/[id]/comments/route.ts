@@ -1,21 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { verifyApiAuth, isExecutive } from "@/lib/auth-server";
+import { verifyApiAuth, hasGlobalProjectAccess } from "@/lib/auth-server";
 import { Role } from "@prisma/client";
 
 function canAccessChangeOrder(
   role: Role,
   userId: string,
   co: {
-    requesterId: string;
     project: { managerId: string; engineers: Array<{ id: string }> };
   }
 ) {
-  if (isExecutive(role)) return true;
-  if (role === Role.PROJECT_MANAGER) return co.project.managerId === userId || co.requesterId === userId;
-  if (role === Role.CONSTRUCTION_ENGINEER || role === Role.SITE_ENGINEER) {
-    return co.requesterId === userId || co.project.engineers.some((e) => e.id === userId);
-  }
+  if (hasGlobalProjectAccess(role)) return true;
+  if (role === Role.PROJECT_MANAGER) return co.project.managerId === userId;
   return co.project.engineers.some((e) => e.id === userId);
 }
 

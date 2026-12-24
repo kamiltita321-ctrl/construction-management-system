@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { verifyApiAuth, isExecutive } from "@/lib/auth-server";
+import { verifyApiAuth, hasGlobalProjectAccess, requireProjectAccess } from "@/lib/auth-server";
 import { Role, OrderStatus } from "@prisma/client";
 import { evaluateBudgetGate } from "@/lib/change-order-utils";
+import { checkAndCompleteProject } from "@/lib/project-status";
 
 // Pipeline: INITIATED → SE_EXECUTION → CE_QC → PM_APPROVAL → CONSULTANT_REVIEW → COMPLETED
 const STAGE_LABELS: Record<string, string> = {
@@ -18,15 +19,11 @@ function canAccessChangeOrder(
   role: Role,
   userId: string,
   co: {
-    requesterId: string;
     project: { managerId: string; engineers: Array<{ id: string }> };
   }
 ) {
-  if (isExecutive(role)) return true;
-  if (role === Role.PROJECT_MANAGER) return co.project.managerId === userId || co.requesterId === userId;
-  if (role === Role.CONSTRUCTION_ENGINEER || role === Role.SITE_ENGINEER) {
-    return co.requesterId === userId || co.project.engineers.some((e) => e.id === userId);
-  }
+  if (hasGlobalProjectAccess(role)) return true;
+  if (role === Role.PROJECT_MANAGER) return co.project.managerId === userId;
   return co.project.engineers.some((e) => e.id === userId);
 }
 
@@ -122,7 +119,7 @@ export async function PUT(
     const isCE = role === Role.CONSTRUCTION_ENGINEER;
     const isSE = role === Role.SITE_ENGINEER;
     const isPM = role === Role.PROJECT_MANAGER;
-    const isExec = isExecutive(role as Role);
+    const isExec = hasGlobalProjectAccess(role);
 
     const co = await prisma.changeOrder.findUnique({
       where: { id },
@@ -138,6 +135,9 @@ export async function PUT(
     if (!co) {
       return NextResponse.json({ error: "Change order not found." }, { status: 404 });
     }
+
+    const access = await requireProjectAccess(userId, role, co.projectId);
+    if (!access.allowed) return access.response;
 
     const stage = co.workflowStage;
 
@@ -692,6 +692,11 @@ export async function PUT(
       );
     }
 
+    // Check automatic project completion when CO reaches a terminal state
+    if (action === "consultant_accept" || action === "pm_reject") {
+      await checkAndCompleteProject(co.projectId);
+    }
+
     const freshChangeOrder = await prisma.changeOrder.findUnique({
       where: { id },
       include: {
@@ -724,12 +729,15 @@ export async function DELETE(
 
     const co = await prisma.changeOrder.findUnique({
       where: { id },
-      select: { id: true, requesterId: true, workflowStage: true, status: true },
+      select: { id: true, projectId: true, requesterId: true, workflowStage: true, status: true },
     });
 
     if (!co) {
       return NextResponse.json({ error: "Change order not found." }, { status: 404 });
     }
+
+    const access = await requireProjectAccess(userId, role, co.projectId);
+    if (!access.allowed) return access.response;
 
     if (role !== Role.CONSTRUCTION_ENGINEER || co.requesterId !== userId) {
       return NextResponse.json(

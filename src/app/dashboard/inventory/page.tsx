@@ -1,4 +1,4 @@
-import { requireAuth } from "@/lib/auth-server";
+import { requireAuth, hasGlobalProjectAccess } from "@/lib/auth-server";
 import { prisma } from "@/lib/db";
 import { Role } from "@prisma/client";
 import { redirect } from "next/navigation";
@@ -42,13 +42,8 @@ export default async function InventoryPage() {
     projectIdsUserHasAccessTo = userProjects.map(p => p.id);
   }
 
-  // 2. Access control check - Executives get global, PMs get project-scoped, SE is blocked
-  const isAllowedExecutive =
-    role === Role.SYSTEM_ADMIN ||
-    role === Role.GENERAL_MANAGER ||
-    role === Role.DEPUTY_GENERAL_MANAGER ||
-    role === Role.VP_OF_CONSTRUCTION;
-
+  // 2. Access control check - GM/DGM/VP get global, PMs get project-scoped, others blocked
+  const isAllowedExecutive = hasGlobalProjectAccess(role);
   const isAllowedPM = role === Role.PROJECT_MANAGER;
 
   if (!isAllowedExecutive && !isAllowedPM) {
@@ -57,15 +52,13 @@ export default async function InventoryPage() {
 
   let projects: { id: string; name: string; code: string }[] = [];
   if (isAllowedExecutive) {
-    // Admins, GMs, DGMs, VPs can allocate to any project
     projects = await prisma.project.findMany({
-      select: { id: true, name: true, code: true }
+      select: { id: true, name: true, code: true },
     });
   } else if (isAllowedPM) {
-    // PMs see projects they manage
     projects = await prisma.project.findMany({
       where: { managerId: userId },
-      select: { id: true, name: true, code: true }
+      select: { id: true, name: true, code: true },
     });
   }
 

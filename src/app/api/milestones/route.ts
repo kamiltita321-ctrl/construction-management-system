@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { verifyApiAuth } from "@/lib/auth-server";
+import { verifyApiAuth, hasGlobalProjectAccess } from "@/lib/auth-server";
 import { Role } from "@prisma/client";
 
 export async function POST(req: NextRequest) {
@@ -28,11 +28,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Project not found" }, { status: 404 });
     }
 
-    const isAuthorized = 
-      role === Role.SYSTEM_ADMIN ||
-      role === Role.GENERAL_MANAGER ||
-      role === Role.DEPUTY_GENERAL_MANAGER ||
-      role === Role.VP_OF_CONSTRUCTION ||
+    const isAuthorized =
+      hasGlobalProjectAccess(role) ||
       (role === Role.PROJECT_MANAGER && project.managerId === userId);
 
     if (!isAuthorized) {

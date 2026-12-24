@@ -1,4 +1,4 @@
-import { requireAuth } from "@/lib/auth-server";
+import { requireAuth, hasGlobalProjectAccess } from "@/lib/auth-server";
 import { prisma } from "@/lib/db";
 import { Role } from "@prisma/client";
 import { notFound, redirect } from "next/navigation";
@@ -60,26 +60,12 @@ export default async function ProjectDetailPage({
     notFound();
   }
 
-  // 2. Access control check
-  const isExecutive =
-    role === Role.SYSTEM_ADMIN ||
-    role === Role.GENERAL_MANAGER ||
-    role === Role.DEPUTY_GENERAL_MANAGER ||
-    role === Role.VP_OF_CONSTRUCTION;
-
+  // 2. Strict project isolation: ONLY GM, DGM, VP bypass explicit DB project assignment
+  const isExecutive = hasGlobalProjectAccess(role);
   const isAssignedPM = role === Role.PROJECT_MANAGER && project.managerId === userId;
-  const isAssignedField =
-    (role === Role.OFFICE_ENGINEER ||
-      role === Role.CONSTRUCTION_ENGINEER ||
-      role === Role.SITE_ENGINEER) &&
-    project.engineers.some((e: any) => e.id === userId);
+  const isAssignedField = project.engineers.some((e: any) => e.id === userId);
 
-  // CE and SE can always access projects they are assigned to via engineers relation,
-  // but also let CE/SE in if they have created tasks for the project (fallback)
-  const isCEorSE =
-    role === Role.CONSTRUCTION_ENGINEER || role === Role.SITE_ENGINEER;
-
-  if (!isExecutive && !isAssignedPM && !isAssignedField && !isCEorSE) {
+  if (!isExecutive && !isAssignedPM && !isAssignedField) {
     redirect("/forbidden");
   }
 
@@ -118,6 +104,19 @@ export default async function ProjectDetailPage({
     reportDate: latestLagReport.reportDate.toISOString().split("T")[0]
   } : null;
 
+  const masterSchedule = await prisma.masterSchedule.findUnique({
+    where: { projectId: id },
+  });
+
+  const serializedSchedule = masterSchedule ? {
+    fileName: masterSchedule.fileName,
+    parsedWbs: masterSchedule.parsedWbs,
+    parsedResources: masterSchedule.parsedResources,
+    parsedBudget: masterSchedule.parsedBudget,
+    uploadedBy: masterSchedule.uploadedBy,
+    updatedAt: masterSchedule.updatedAt.toISOString(),
+  } : null;
+
   // Serialize objects for client hydration
   const serializedProject = {
     id: project.id,
@@ -142,15 +141,25 @@ export default async function ProjectDetailPage({
       isCompleted: m.isCompleted,
     })),
     materials: project.materials,
-    documents: project.documents.map((d: any) => ({
-      id: d.id,
-      title: d.title,
-      fileUrl: d.fileUrl,
-      fileType: d.fileType,
-      fileSize: d.fileSize,
-      uploadedBy: d.uploadedBy,
-      createdAt: d.createdAt.toISOString(),
-    })),
+    documents: project.documents
+      .filter((d: any) => {
+        const level = d.confidentialityLevel ?? 3;
+        if (isExecutive) return true;
+        if (role === Role.PROJECT_MANAGER) return level >= 2;
+        return level >= 3;
+      })
+      .map((d: any) => ({
+        id: d.id,
+        title: d.title,
+        fileUrl: d.fileUrl,
+        fileType: d.fileType,
+        fileSize: d.fileSize,
+        uploadedBy: d.uploadedBy,
+        confidentialityLevel: d.confidentialityLevel ?? 3,
+        referenceNumber: d.referenceNumber ?? null,
+        documentDate: d.documentDate ? d.documentDate.toISOString().split("T")[0] : null,
+        createdAt: d.createdAt.toISOString(),
+      })),
   };
 
   const serializedTasks = project.tasks.map((t: any) => ({
@@ -163,6 +172,7 @@ export default async function ProjectDetailPage({
     progress: t.progress,
     workflowStage: (t as any).workflowStage || "INITIATED",
     projectId: t.projectId,
+    creatorId: t.creatorId,
     assigneeId: t.assigneeId,
     assignee: t.assignee,
     creator: (t as any).creator || null,
@@ -225,6 +235,8 @@ export default async function ProjectDetailPage({
     workCompleted: r.workCompleted,
     issuesFaced: r.issuesFaced,
     weather: r.weather,
+    dailyCost: r.dailyCost ?? null,
+    dailyProfit: r.dailyProfit ?? null,
     isApproved: r.isApproved,
     approvedBy: r.approvedBy,
     project: r.project,
@@ -277,6 +289,7 @@ export default async function ProjectDetailPage({
         initialReports={serializedReports}
         initialSummaries={serializedSummaries}
         latestLagReason={latestLagReason}
+        initialSchedule={serializedSchedule}
         currentUser={{
           id: userId,
           role,

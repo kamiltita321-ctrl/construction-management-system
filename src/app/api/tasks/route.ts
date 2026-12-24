@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { verifyApiAuth } from "@/lib/auth-server";
+import { verifyApiAuth, buildChildProjectScopeWhere, requireProjectAccess } from "@/lib/auth-server";
 import { Role, OrderStatus } from "@prisma/client";
 
 // GET /api/tasks - List tasks with pending stage counters
@@ -10,25 +10,8 @@ export async function GET() {
     if (!auth.authorized) return auth.response;
 
     const { role, userId } = auth.session;
-    let whereClause: Record<string, unknown> = {};
-
-    // CE, OE, and SE see tasks for projects they are engineers on (or created/assigned)
-    const isFieldEngineer =
-      role === Role.CONSTRUCTION_ENGINEER ||
-      role === Role.OFFICE_ENGINEER ||
-      role === Role.SITE_ENGINEER;
-
-    if (isFieldEngineer) {
-      whereClause = {
-        OR: [
-          { project: { engineers: { some: { id: userId } } } },
-          { creatorId: userId },
-          { assigneeId: userId },
-        ],
-      };
-    } else if (role === Role.PROJECT_MANAGER) {
-      whereClause = { project: { managerId: userId } };
-    }
+    // Strict project isolation: GM/DGM/VP see all; everyone else sees ONLY assigned projects
+    const whereClause = buildChildProjectScopeWhere(userId, role);
 
     const tasks = await prisma.task.findMany({
       where: whereClause,
@@ -107,6 +90,9 @@ export async function POST(req: NextRequest) {
     if (!project) {
       return NextResponse.json({ error: "Project not found" }, { status: 404 });
     }
+
+    const access = await requireProjectAccess(userId, role, projectId);
+    if (!access.allowed) return access.response;
 
     // If assigneeId is supplied, ensure it refers to a Site Engineer on this project (or any active SE)
     let resolvedAssigneeId: string | null = null;

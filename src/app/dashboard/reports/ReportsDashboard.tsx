@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, Fragment } from "react";
 import { useRouter } from "next/navigation";
 
 interface MaterialUsage {
@@ -21,6 +21,7 @@ interface DailyReport {
   workCompleted: string;
   issuesFaced: string | null;
   weather: string | null;
+  lagReason?: string | null;
   isApproved: boolean;
   approvedBy: string | null;
   project: { id: string; name: string; code: string };
@@ -93,6 +94,13 @@ export default function ReportsDashboard({
   const [reports, setReports] = useState<DailyReport[]>(initialReports);
   const [isSubmitOpen, setIsSubmitOpen] = useState(false);
   const [currentStep, setCurrentStep] = useState(1);
+
+  // Interactive table filters & row expansion
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"ALL" | "APPROVED" | "PENDING">("ALL");
+  const [projectFilter, setProjectFilter] = useState("ALL");
+  const [expandedReportId, setExpandedReportId] = useState<string | null>(null);
+  const isEncoderRole = currentUser.role === "SITE_ENGINEER" || currentUser.role === "OFFICE_ENGINEER";
 
   // Master Data State
   const [masterData, setMasterData] = useState<MasterData | null>(null);
@@ -375,8 +383,8 @@ export default function ReportsDashboard({
           weather: weather || null,
           materials: consumedMaterials.map((m) => ({ materialId: m.id, quantityUsed: m.quantity })),
           lagReason: lagReason || null,
-          ...(currentUser.role === "OFFICE_ENGINEER" && dailyCost ? { dailyCost: parseFloat(dailyCost) } : {}),
-          ...(currentUser.role === "OFFICE_ENGINEER" && dailyProfit ? { dailyProfit: parseFloat(dailyProfit) } : {}),
+          ...(isEncoderRole && dailyCost ? { dailyCost: parseFloat(dailyCost) } : {}),
+          ...(isEncoderRole && dailyProfit ? { dailyProfit: parseFloat(dailyProfit) } : {}),
           ...(editingReportId ? { action: "edit" } : {}),
         }),
       });
@@ -627,7 +635,7 @@ export default function ReportsDashboard({
             Submit and review daily logs, equipment & manpower tables, weather conditions, and material allocations.
           </p>
         </div>
-        {currentUser.role === "OFFICE_ENGINEER" && (
+        {isEncoderRole && (
           <button
             onClick={() => setIsSubmitOpen(true)}
             className="btn btn-primary"
@@ -638,103 +646,234 @@ export default function ReportsDashboard({
         )}
       </div>
 
-      {/* Reports Feed */}
-      <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
-        {reports.length === 0 ? (
-          <div className="glass-panel" style={{ padding: "40px", textAlign: "center", color: "var(--text-secondary)" }}>
-            No daily logs submitted yet.
-          </div>
-        ) : (
-          reports.map((report) => (
-            <div key={report.id} className="glass-panel" style={{ padding: "24px", display: "flex", flexDirection: "column", gap: "16px" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
-                <div>
-                  <span style={{ fontSize: "12px", color: "var(--accent)", fontWeight: 700, textTransform: "uppercase" }}>
-                    {report.project.code} - {report.project.name}
-                  </span>
-                  <h3 style={{ fontSize: "18px", fontWeight: 700, marginTop: "4px" }}>
-                    Daily Log for {new Date(report.reportDate).toLocaleDateString("en-US", { weekday: "long", year: "numeric", month: "long", day: "numeric" })}
-                  </h3>
-                  <div style={{ fontSize: "12px", color: "var(--text-secondary)", marginTop: "4px" }}>
-                    Submitted by {report.submitter.firstName} {report.submitter.lastName}
-                    {report.lastEditedBy && (
-                      <span style={{ marginLeft: "8px", fontStyle: "italic", color: "var(--accent)" }}>
-                        (Edited by {report.lastEditedBy} [{report.lastEditedRole?.replace(/_/g, " ") || ""}] on {report.lastEditedAt ? new Date(report.lastEditedAt).toLocaleDateString() : ""})
-                      </span>
-                    )}
-                  </div>
-                </div>
-                <div>
-                  {report.isApproved ? (
-                    <span style={{ padding: "4px 10px", fontSize: "11px", fontWeight: 700, borderRadius: "var(--radius-sm)", backgroundColor: "rgba(34,197,94,0.15)", color: "var(--success)" }}>
-                      ✅ APPROVED BY {report.approvedBy?.toUpperCase()}
-                    </span>
-                  ) : (
-                    <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
-                      <span style={{ padding: "4px 10px", fontSize: "11px", fontWeight: 700, borderRadius: "var(--radius-sm)", backgroundColor: "rgba(234,179,8,0.15)", color: "var(--warning)" }}>
-                        ⏳ PENDING APPROVAL
-                      </span>
-                      {currentUser.role === "PROJECT_MANAGER" && (
-                        <button
-                          type="button"
-                          onClick={() => handleApproveReport(report.id)}
-                          className="btn btn-primary"
-                          style={{ padding: "6px 12px", fontSize: "11px", backgroundColor: "var(--success)", border: "none" }}
-                        >
-                          Approve Report
-                        </button>
-                      )}
-                      {currentUser.role === "OFFICE_ENGINEER" && currentUser.id === report.submitterId && (
-                        <button
-                          type="button"
-                          onClick={() => handleStartEdit(report)}
-                          className="btn btn-secondary"
-                          style={{ padding: "6px 12px", fontSize: "11px" }}
-                        >
-                          ✏️ Edit Log
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              </div>
+      {/* Interactive Filters Bar */}
+      <div className="glass-panel" style={{ padding: "14px 18px", display: "flex", gap: "12px", flexWrap: "wrap", alignItems: "center" }}>
+        <input
+          type="text"
+          placeholder="Search project, submitter, weather, issues..."
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          style={{ flex: "1 1 220px", padding: "8px 12px", fontSize: "13px" }}
+        />
+        <select
+          value={projectFilter}
+          onChange={(e) => setProjectFilter(e.target.value)}
+          style={{ padding: "8px 12px", fontSize: "13px" }}
+        >
+          <option value="ALL">All Projects</option>
+          {projects.map((p) => (
+            <option key={p.id} value={p.id}>{p.code} – {p.name}</option>
+          ))}
+        </select>
+        <select
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value as "ALL" | "APPROVED" | "PENDING")}
+          style={{ padding: "8px 12px", fontSize: "13px" }}
+        >
+          <option value="ALL">All Statuses</option>
+          <option value="PENDING">Pending PM</option>
+          <option value="APPROVED">Approved</option>
+        </select>
+      </div>
 
-              {/* Weather & Details */}
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 3fr", gap: "24px", borderTop: "1px solid var(--border)", paddingTop: "16px" }}>
-                <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
-                  {report.weather && (
-                    <div>
-                      <span style={{ display: "block", fontSize: "11px", color: "var(--text-secondary)", textTransform: "uppercase" }}>Weather Condition</span>
-                      <span style={{ fontSize: "13px", fontWeight: 600 }}>☀️ {report.weather}</span>
-                    </div>
-                  )}
-                  {report.materialUsage.length > 0 && (
-                    <div>
-                      <span style={{ display: "block", fontSize: "11px", color: "var(--text-secondary)", textTransform: "uppercase", marginBottom: "4px" }}>Material Usage</span>
-                      <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                        {report.materialUsage.map((u) => (
-                          <span key={u.id} style={{ fontSize: "12px", color: "white" }}>
-                            📦 {u.materialName}: {u.quantityUsed}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
+      {/* Interactive Reports Table */}
+      <div className="glass-panel" style={{ overflowX: "auto" }}>
+        {(() => {
+          const q = searchQuery.trim().toLowerCase();
+          const filteredReports = reports.filter((r) => {
+            if (projectFilter !== "ALL" && r.project.id !== projectFilter) return false;
+            if (statusFilter === "APPROVED" && !r.isApproved) return false;
+            if (statusFilter === "PENDING" && r.isApproved) return false;
+            if (!q) return true;
+            return (
+              r.project.code.toLowerCase().includes(q) ||
+              r.project.name.toLowerCase().includes(q) ||
+              `${r.submitter.firstName} ${r.submitter.lastName}`.toLowerCase().includes(q) ||
+              (r.weather || "").toLowerCase().includes(q) ||
+              (r.issuesFaced || "").toLowerCase().includes(q)
+            );
+          });
 
-                <div>
-                  {renderQCParsedReport(report)}
-                  {report.issuesFaced && (
-                    <div style={{ marginTop: "16px", padding: "10px", borderRadius: "var(--radius-sm)", backgroundColor: "rgba(239,68,68,0.05)", borderLeft: "3px solid var(--error)" }}>
-                      <span style={{ display: "block", fontSize: "11px", color: "var(--error)", fontWeight: 700, textTransform: "uppercase" }}>Issues Encountered</span>
-                      <p style={{ fontSize: "13px", marginTop: "4px", color: "var(--text-secondary)" }}>{report.issuesFaced}</p>
-                    </div>
-                  )}
-                </div>
+          if (filteredReports.length === 0) {
+            return (
+              <div style={{ padding: "40px", textAlign: "center", color: "var(--text-secondary)", fontSize: "13px" }}>
+                {reports.length === 0 ? "No daily logs submitted yet." : "No daily reports match your current filters."}
               </div>
-            </div>
-          ))
-        )}
+            );
+          }
+
+          return (
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px", textAlign: "left" }}>
+              <thead>
+                <tr style={{ borderBottom: "2px solid var(--border)", color: "var(--text-secondary)", backgroundColor: "var(--bg-base)" }}>
+                  <th style={{ padding: "12px 14px" }}>Date</th>
+                  <th style={{ padding: "12px 14px" }}>Project</th>
+                  <th style={{ padding: "12px 14px" }}>Activity / Summary</th>
+                  <th style={{ padding: "12px 14px" }}>Weather</th>
+                  <th style={{ padding: "12px 14px" }}>Equip / Crew</th>
+                  <th style={{ padding: "12px 14px" }}>Submitted By</th>
+                  <th style={{ padding: "12px 14px" }}>Status</th>
+                  <th style={{ padding: "12px 14px", textAlign: "right" }}>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredReports.map((report) => {
+                  const isExpanded = expandedReportId === report.id;
+                  let parsed: any = null;
+                  try {
+                    if (report.workCompleted.startsWith("{")) {
+                      parsed = JSON.parse(report.workCompleted);
+                    }
+                  } catch {
+                    parsed = null;
+                  }
+                  const activityName = parsed
+                    ? masterData?.activities.find((a) => a.id === parsed.activityId)?.name || parsed.activityId || "QC Report"
+                    : report.workCompleted.slice(0, 40) + (report.workCompleted.length > 40 ? "…" : "");
+                  const eqCount = parsed?.equipmentLog?.length || 0;
+                  const mpCount = parsed?.manpowerLog?.length || 0;
+
+                  return (
+                    <Fragment key={report.id}>
+                      <tr
+                        onClick={() => setExpandedReportId(isExpanded ? null : report.id)}
+                        style={{
+                          borderBottom: "1px solid var(--border)",
+                          cursor: "pointer",
+                          backgroundColor: isExpanded ? "rgba(255,255,255,0.04)" : "transparent",
+                          transition: "background-color 0.15s ease",
+                        }}
+                      >
+                        <td style={{ padding: "12px 14px", fontWeight: 700, whiteSpace: "nowrap" }}>
+                          {isExpanded ? "▼ " : "▶ "}
+                          {new Date(report.reportDate).toLocaleDateString()}
+                        </td>
+                        <td style={{ padding: "12px 14px" }}>
+                          <span style={{ fontWeight: 700, color: "var(--accent)", fontSize: "11px", display: "block" }}>{report.project.code}</span>
+                          <span style={{ fontSize: "12px", color: "var(--text-secondary)" }}>{report.project.name}</span>
+                        </td>
+                        <td style={{ padding: "12px 14px", maxWidth: "220px" }}>
+                          <div style={{ fontWeight: 600 }}>{activityName}</div>
+                          {parsed?.lotSection && (
+                            <div style={{ fontSize: "11px", color: "var(--text-muted)" }}>Lot: {parsed.lotSection}</div>
+                          )}
+                        </td>
+                        <td style={{ padding: "12px 14px", whiteSpace: "nowrap", fontSize: "12px" }}>
+                          {report.weather ? `☀️ ${report.weather}` : "—"}
+                        </td>
+                        <td style={{ padding: "12px 14px", whiteSpace: "nowrap", fontSize: "12px", color: "var(--text-secondary)" }}>
+                          🚜 {eqCount} · 👥 {mpCount}
+                        </td>
+                        <td style={{ padding: "12px 14px", fontSize: "12px" }}>
+                          {report.submitter.firstName} {report.submitter.lastName}
+                          {report.lastEditedBy && (
+                            <div style={{ fontSize: "10px", color: "var(--accent)", fontStyle: "italic" }}>
+                              Edited {report.lastEditedAt ? new Date(report.lastEditedAt).toLocaleDateString() : ""}
+                            </div>
+                          )}
+                        </td>
+                        <td style={{ padding: "12px 14px", whiteSpace: "nowrap" }}>
+                          {report.isApproved ? (
+                            <span style={{ padding: "3px 10px", fontSize: "10px", fontWeight: 700, borderRadius: "var(--radius-full)", backgroundColor: "rgba(34,197,94,0.15)", color: "var(--success)" }}>
+                              ✅ APPROVED
+                            </span>
+                          ) : (
+                            <span style={{ padding: "3px 10px", fontSize: "10px", fontWeight: 700, borderRadius: "var(--radius-full)", backgroundColor: "rgba(234,179,8,0.15)", color: "var(--warning)" }}>
+                              ⏳ PENDING PM
+                            </span>
+                          )}
+                        </td>
+                        <td style={{ padding: "12px 14px", textAlign: "right", whiteSpace: "nowrap" }} onClick={(e) => e.stopPropagation()}>
+                          <div style={{ display: "inline-flex", gap: "6px", alignItems: "center" }}>
+                            <button
+                              type="button"
+                              onClick={() => setExpandedReportId(isExpanded ? null : report.id)}
+                              className="btn btn-secondary"
+                              style={{ padding: "5px 9px", fontSize: "11px" }}
+                            >
+                              {isExpanded ? "Hide" : "View"}
+                            </button>
+                            {!report.isApproved && currentUser.role === "PROJECT_MANAGER" && (
+                              <button
+                                type="button"
+                                onClick={() => handleApproveReport(report.id)}
+                                className="btn btn-primary"
+                                style={{ padding: "5px 9px", fontSize: "11px", backgroundColor: "var(--success)", border: "none" }}
+                              >
+                                Approve
+                              </button>
+                            )}
+                            {!report.isApproved && isEncoderRole && currentUser.id === report.submitterId && (
+                              <button
+                                type="button"
+                                onClick={() => handleStartEdit(report)}
+                                className="btn btn-secondary"
+                                style={{ padding: "5px 9px", fontSize: "11px" }}
+                              >
+                                ✏️ Edit
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+
+                      {isExpanded && (
+                        <tr key={`${report.id}-detail`} style={{ borderBottom: "1px solid var(--border)", backgroundColor: "rgba(255,255,255,0.015)" }}>
+                          <td colSpan={8} style={{ padding: "20px" }}>
+                            <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+                              {report.isApproved && report.approvedBy && (
+                                <div style={{ fontSize: "11px", color: "var(--success)", fontWeight: 600 }}>
+                                  ✅ Approved by {report.approvedBy}
+                                </div>
+                              )}
+                              {report.lastEditedBy && (
+                                <div style={{ fontSize: "11px", color: "var(--accent)", fontStyle: "italic" }}>
+                                  Last edited by {report.lastEditedBy} [{report.lastEditedRole?.replace(/_/g, " ") || ""}] on {report.lastEditedAt ? new Date(report.lastEditedAt).toLocaleString() : ""}
+                                </div>
+                              )}
+                              <div style={{ display: "grid", gridTemplateColumns: "1fr 3fr", gap: "20px" }}>
+                                <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+                                  {report.materialUsage.length > 0 ? (
+                                    <div>
+                                      <span style={{ display: "block", fontSize: "11px", color: "var(--text-secondary)", textTransform: "uppercase", marginBottom: "6px", fontWeight: 700 }}>Material Usage</span>
+                                      <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                                        {report.materialUsage.map((u) => (
+                                          <span key={u.id} style={{ fontSize: "12px" }}>
+                                            📦 {u.materialName}: <strong>{u.quantityUsed}</strong>
+                                          </span>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <span style={{ fontSize: "12px", color: "var(--text-muted)" }}>No material usage logged.</span>
+                                  )}
+                                  {report.lagReason && (
+                                    <div style={{ fontSize: "12px", color: "var(--warning)" }}>
+                                      <strong>Lag Reason:</strong> {report.lagReason}
+                                    </div>
+                                  )}
+                                </div>
+                                <div>
+                                  {renderQCParsedReport(report)}
+                                  {report.issuesFaced && (
+                                    <div style={{ marginTop: "14px", padding: "10px 12px", borderRadius: "var(--radius-sm)", backgroundColor: "rgba(239,68,68,0.06)", borderLeft: "3px solid var(--error)" }}>
+                                      <span style={{ display: "block", fontSize: "11px", color: "var(--error)", fontWeight: 700, textTransform: "uppercase" }}>Issues Encountered</span>
+                                      <p style={{ fontSize: "12px", marginTop: "4px", color: "var(--text-secondary)" }}>{report.issuesFaced}</p>
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          );
+        })()}
       </div>
 
       {/* Log Daily Report Wizard Modal */}

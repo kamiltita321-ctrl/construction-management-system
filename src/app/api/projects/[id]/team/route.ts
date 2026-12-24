@@ -1,14 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { verifyApiAuth } from "@/lib/auth-server";
+import { verifyApiAuth, requireProjectAccess, GLOBAL_PROJECT_ROLES } from "@/lib/auth-server";
 import { Role } from "@prisma/client";
 
-const EXEC_ROLES: Role[] = [
-  Role.SYSTEM_ADMIN,
-  Role.GENERAL_MANAGER,
-  Role.DEPUTY_GENERAL_MANAGER,
-  Role.VP_OF_CONSTRUCTION,
-];
+const EXEC_ROLES: Role[] = GLOBAL_PROJECT_ROLES;
 
 // POST /api/projects/[id]/team - Add an engineer to the project
 export async function POST(
@@ -104,6 +99,9 @@ export async function GET(
     const { id } = await params;
     const auth = await verifyApiAuth();
     if (!auth.authorized) return auth.response;
+
+    const access = await requireProjectAccess(auth.session.userId, auth.session.role, id);
+    if (!access.allowed) return access.response;
 
     // Return all field-role users that can be assigned
     const users = await prisma.user.findMany({

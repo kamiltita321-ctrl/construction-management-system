@@ -1,14 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { verifyApiAuth } from "@/lib/auth-server";
+import { verifyApiAuth, requireProjectAccess, GLOBAL_PROJECT_ROLES } from "@/lib/auth-server";
 import { Role } from "@prisma/client";
 
-// Roles allowed to access the Master Schedule
+// Roles allowed to access the Master Schedule (GM, DGM, VP globally; PM only for assigned projects)
 const SCHEDULE_ROLES: Role[] = [
-  Role.SYSTEM_ADMIN,
-  Role.GENERAL_MANAGER,
-  Role.DEPUTY_GENERAL_MANAGER,
-  Role.VP_OF_CONSTRUCTION,
+  ...GLOBAL_PROJECT_ROLES,
   Role.PROJECT_MANAGER,
 ];
 
@@ -21,6 +18,9 @@ export async function GET(
     const auth = await verifyApiAuth(SCHEDULE_ROLES);
     if (!auth.authorized) return auth.response;
     const { id } = await params;
+
+    const access = await requireProjectAccess(auth.session.userId, auth.session.role, id);
+    if (!access.allowed) return access.response;
 
     const schedule = await prisma.masterSchedule.findUnique({
       where: { projectId: id },
@@ -43,7 +43,10 @@ export async function POST(
     if (!auth.authorized) return auth.response;
 
     const { id } = await params;
-    const { firstName, lastName } = auth.session;
+    const { firstName, lastName, userId, role } = auth.session;
+
+    const access = await requireProjectAccess(userId, role, id);
+    if (!access.allowed) return access.response;
 
     const body = await req.json();
     const { fileName, fileUrl, parsedWbs, parsedResources, parsedBudget } = body;

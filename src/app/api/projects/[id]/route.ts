@@ -1,37 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { verifyApiAuth } from "@/lib/auth-server";
+import { verifyApiAuth, canUserAccessProject, hasGlobalProjectAccess } from "@/lib/auth-server";
 import { Role } from "@prisma/client";
 
-// Helper to check if a user has access to a project
+// Helper to check if a user has access to a project (only GM, DGM, VP bypass assignment)
 async function checkProjectAccess(userId: string, role: Role, projectId: string) {
-  if (role === Role.SYSTEM_ADMIN || 
-      role === Role.GENERAL_MANAGER || 
-      role === Role.DEPUTY_GENERAL_MANAGER || 
-      role === Role.VP_OF_CONSTRUCTION) {
-    return true;
-  }
-  
-  if (role === Role.PROJECT_MANAGER) {
-    const project = await prisma.project.findFirst({
-      where: { id: projectId, managerId: userId }
-    });
-    return !!project;
-  }
-
-  if (role === Role.OFFICE_ENGINEER || role === Role.CONSTRUCTION_ENGINEER) {
-    const project = await prisma.project.findFirst({
-      where: {
-        id: projectId,
-        engineers: {
-          some: { id: userId }
-        }
-      }
-    });
-    return !!project;
-  }
-
-  return false;
+  return canUserAccessProject(userId, role, projectId);
 }
 
 // GET /api/projects/[id] - Get details
@@ -100,17 +74,13 @@ export async function PUT(
 
     const { role, userId } = auth.session;
     
-    // Only Admin, GM, DGM, VP, or the assigned PM can update projects
+    // Only GM, DGM, VP, or the assigned PM can update projects
     const isOwnerPM = await prisma.project.findFirst({
-      where: { id, managerId: userId }
+      where: { id, managerId: userId },
+      select: { id: true },
     });
 
-    const isAuthorized = 
-      role === Role.SYSTEM_ADMIN ||
-      role === Role.GENERAL_MANAGER ||
-      role === Role.DEPUTY_GENERAL_MANAGER ||
-      role === Role.VP_OF_CONSTRUCTION ||
-      !!isOwnerPM;
+    const isAuthorized = hasGlobalProjectAccess(role) || !!isOwnerPM;
 
     if (!isAuthorized) {
       return NextResponse.json({ error: "Access denied to update this project" }, { status: 403 });
@@ -156,7 +126,7 @@ export async function DELETE(
 ) {
   try {
     const { id } = await params;
-    const allowedRoles: Role[] = [Role.SYSTEM_ADMIN, Role.GENERAL_MANAGER];
+    const allowedRoles: Role[] = [Role.GENERAL_MANAGER, Role.DEPUTY_GENERAL_MANAGER, Role.VP_OF_CONSTRUCTION];
     const auth = await verifyApiAuth(allowedRoles);
     if (!auth.authorized) return auth.response;
 

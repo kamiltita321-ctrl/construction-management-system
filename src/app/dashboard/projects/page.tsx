@@ -1,4 +1,4 @@
-import { requireAuth } from "@/lib/auth-server";
+import { requireAuth, buildProjectScopeWhere, hasGlobalProjectAccess } from "@/lib/auth-server";
 import { prisma } from "@/lib/db";
 import { Role, ProjectStatus } from "@prisma/client";
 import Link from "next/link";
@@ -8,50 +8,19 @@ export default async function ProjectsPage() {
   const session = await requireAuth();
   const { role, userId } = session;
 
-  // 1. Fetch projects based on user permissions
-  let projects;
-  if (role === Role.OFFICE_ENGINEER) {
-    projects = await prisma.project.findMany({
-      where: {
-        engineers: {
-          some: { id: userId },
-        },
+  // 1. Fetch projects strictly: GM, DGM, VP see all; everyone else sees ONLY assigned projects
+  const projects = await prisma.project.findMany({
+    where: buildProjectScopeWhere(userId, role),
+    include: {
+      manager: {
+        select: { firstName: true, lastName: true },
       },
-      include: {
-        manager: {
-          select: { firstName: true, lastName: true },
-        },
-      },
-      orderBy: { startDate: "desc" },
-    });
-  } else if (role === Role.PROJECT_MANAGER) {
-    projects = await prisma.project.findMany({
-      where: { managerId: userId },
-      include: {
-        manager: {
-          select: { firstName: true, lastName: true },
-        },
-      },
-      orderBy: { startDate: "desc" },
-    });
-  } else {
-    // Admins, GMs, DGMs, VPs see all projects
-    projects = await prisma.project.findMany({
-      include: {
-        manager: {
-          select: { firstName: true, lastName: true },
-        },
-      },
-      orderBy: { startDate: "desc" },
-    });
-  }
+    },
+    orderBy: { startDate: "desc" },
+  });
 
   // 2. Determine if user can create projects
-  const canCreate =
-    role === Role.SYSTEM_ADMIN ||
-    role === Role.GENERAL_MANAGER ||
-    role === Role.DEPUTY_GENERAL_MANAGER ||
-    role === Role.VP_OF_CONSTRUCTION;
+  const canCreate = hasGlobalProjectAccess(role);
 
   // 3. Fetch managers list if authorized to create
   let managers: { id: string; firstName: string; lastName: string; email: string }[] = [];

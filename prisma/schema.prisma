@@ -60,8 +60,10 @@ model User {
   visitorLogsLogged     VisitorLog[]        @relation("VisitorLogger")
   inspectionsLed        InspectionRecord[]  @relation("InspectionConductor")
   visitorLogs           VisitorLog[]
-  withdrawalVouchersReq WithdrawalVoucher[] @relation("VoucherRequester")
-  withdrawalVouchersApp WithdrawalVoucher[] @relation("VoucherApprover")
+  withdrawalVouchersReq WithdrawalVoucher[]  @relation("VoucherRequester")
+  withdrawalVouchersApp WithdrawalVoucher[]  @relation("VoucherApprover")
+  procurementRequests   ProcurementRequest[] @relation("ProcurementRequester")
+  procurementApprovals  ProcurementRequest[] @relation("ProcurementApprover")
 }
 
 model Project {
@@ -96,8 +98,9 @@ model Project {
   projectNotes       ProjectNote[]
   visitorLogs        VisitorLog[]
   inspectionRecords  InspectionRecord[]
-  withdrawalVouchers WithdrawalVoucher[]
-  masterSchedule     MasterSchedule?
+  withdrawalVouchers  WithdrawalVoucher[]
+  procurementRequests ProcurementRequest[]
+  masterSchedule      MasterSchedule?
 }
 
 model Milestone {
@@ -475,5 +478,27 @@ model ChangeOrderComment {
   authorRole    String
   content       String      @db.Text
   createdAt     DateTime    @default(now())
+}
+
+model ProcurementRequest {
+  id            String   @id @default(uuid())
+  projectId     String
+  project       Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  itemName      String
+  quantity      Float
+  unit          String
+  estimatedCost Float?
+  justification String?  @db.Text
+  status        String   @default("PENDING_CE")
+  // Pipeline: PENDING_CE -> PENDING_PM -> APPROVED -> ORDERED -> DELIVERED (or REJECTED)
+  ceNotes       String?  @db.Text
+  pmNotes       String?  @db.Text
+  orderRef      String?
+  requestedById String
+  requestedBy   User     @relation("ProcurementRequester", fields: [requestedById], references: [id])
+  approverId    String?
+  approver      User?    @relation("ProcurementApprover", fields: [approverId], references: [id])
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 }
 

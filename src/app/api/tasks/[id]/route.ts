@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { verifyApiAuth } from "@/lib/auth-server";
+import { verifyApiAuth, hasGlobalProjectAccess, requireProjectAccess } from "@/lib/auth-server";
 import { Role, OrderStatus } from "@prisma/client";
+import { activateProjectIfPlanning, checkAndCompleteProject } from "@/lib/project-status";
 
 // ── Pipeline stage definitions ──
 // INITIATED → SE_EXECUTION → CE_QC_REVIEW → PM_APPROVAL → CONSULTANT_REVIEW → COMPLETED
@@ -15,13 +16,7 @@ const STAGE_LABELS: Record<string, string> = {
 };
 
 function isExecutive(role: string) {
-  const execRoles: string[] = [
-    Role.SYSTEM_ADMIN,
-    Role.GENERAL_MANAGER,
-    Role.DEPUTY_GENERAL_MANAGER,
-    Role.VP_OF_CONSTRUCTION,
-  ];
-  return execRoles.includes(role);
+  return hasGlobalProjectAccess(role);
 }
 
 // PUT /api/tasks/[id] - Advance or return Work Order through strict 5-stage pipeline
@@ -49,6 +44,9 @@ export async function PUT(
       return NextResponse.json({ error: "Work order not found." }, { status: 404 });
     }
 
+    const access = await requireProjectAccess(userId, role, task.projectId);
+    if (!access.allowed) return access.response;
+
     const body = await req.json();
     const { action, progress, title, description, dueDate, assigneeId, comment } = body;
 
@@ -74,7 +72,7 @@ export async function PUT(
     }
 
     // ── Progress / metadata update (never completes or skips stages) ──
-    if (action === "update_progress" || (!action && progress !== undefined)) {
+    if (action === "update_progress" || action === "edit" || (!action && progress !== undefined)) {
       const canUpdateProgress =
         isCE || isSE || isPM || role === Role.OFFICE_ENGINEER;
 
@@ -591,6 +589,13 @@ export async function PUT(
       }
     });
 
+    // Automatic project status lifecycle
+    if (action === "submit_to_se") {
+      await activateProjectIfPlanning(task.projectId, `Work Order "${task.title}" submitted to Site Engineer`);
+    } else if (action === "consultant_accept" || action === "pm_reject") {
+      await checkAndCompleteProject(task.projectId);
+    }
+
     const freshTask = await prisma.task.findUnique({
       where: { id },
       include: {
@@ -644,6 +649,9 @@ export async function DELETE(
     if (!task) {
       return NextResponse.json({ error: "Work order not found." }, { status: 404 });
     }
+
+    const access = await requireProjectAccess(userId, role, task.projectId);
+    if (!access.allowed) return access.response;
 
     if (role === Role.PROJECT_MANAGER && task.project.managerId !== userId) {
       return NextResponse.json({ error: "You do not manage this project." }, { status: 403 });

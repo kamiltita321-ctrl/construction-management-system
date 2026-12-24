@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { verifyApiAuth } from "@/lib/auth-server";
+import { verifyApiAuth, hasGlobalProjectAccess, requireProjectAccess } from "@/lib/auth-server";
 import { Role } from "@prisma/client";
 
 // PUT /api/reports/[id] - Update or Approve site daily report
@@ -27,17 +27,16 @@ export async function PUT(
       return NextResponse.json({ error: "Daily report not found" }, { status: 404 });
     }
 
+    const access = await requireProjectAccess(userId, role, report.projectId);
+    if (!access.allowed) return access.response;
+
     const body = await req.json();
     const { action, isApproved, workCompleted, issuesFaced, weather, dailyCost, dailyProfit, lagReason, materials } = body;
 
     // Handle PM Approval Flow
     if (action === "approve" || isApproved !== undefined) {
       const isAuthorizedPM = role === Role.PROJECT_MANAGER && report.project.managerId === userId;
-      const isAuthorizedExec =
-        role === Role.SYSTEM_ADMIN ||
-        role === Role.GENERAL_MANAGER ||
-        role === Role.DEPUTY_GENERAL_MANAGER ||
-        role === Role.VP_OF_CONSTRUCTION;
+      const isAuthorizedExec = hasGlobalProjectAccess(role);
 
       if (!isAuthorizedPM && !isAuthorizedExec) {
         return NextResponse.json({ error: "Access denied to approve this report. Only Project Managers or Executives can approve." }, { status: 403 });
@@ -58,10 +57,14 @@ export async function PUT(
     }
 
     const isAuthorizedSubmitter = report.submitterId === userId;
-    const isOfficeEngineer = role === Role.OFFICE_ENGINEER;
+    const isEncoderRole =
+      role === Role.SITE_ENGINEER || role === Role.OFFICE_ENGINEER;
 
-    if (!isAuthorizedSubmitter || !isOfficeEngineer) {
-      return NextResponse.json({ error: "Access denied to edit this report. Only the original Office Engineer who submitted this report can edit it." }, { status: 403 });
+    if (!isAuthorizedSubmitter || !isEncoderRole) {
+      return NextResponse.json(
+        { error: "Access denied to edit this report. Only the original Site/Office Engineer who submitted this report can edit it." },
+        { status: 403 }
+      );
     }
 
     if (!workCompleted) {
