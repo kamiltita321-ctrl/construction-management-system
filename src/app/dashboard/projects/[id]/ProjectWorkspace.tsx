@@ -172,6 +172,7 @@ export default function ProjectWorkspace({
   const [coDesc, setCoDesc] = useState("");
   const [coCost, setCoCost] = useState("");
   const [coLetterFile, setCoLetterFile] = useState<File | null>(null);
+  const [editingCoId, setEditingCoId] = useState<string | null>(null);
   const [coUploadingId, setCoUploadingId] = useState<string | null>(null);
   const [expandedCoComments, setExpandedCoComments] = useState<Record<string, boolean>>({});
   const [expandedCoHistory, setExpandedCoHistory] = useState<Record<string, boolean>>({});
@@ -797,6 +798,35 @@ export default function ProjectWorkspace({
   };
 
   // Change Orders handlers
+  const openEditCO = (co: ChangeOrder) => {
+    setEditingCoId(co.id);
+    setCoTitle(co.title);
+    setCoDesc(co.description);
+    setCoCost(String(co.estimatedCost));
+    setCoLetterFile(null);
+    setCoFormError("");
+    setIsCOModalOpen(true);
+  };
+
+  const handleDeleteCO = async (co: ChangeOrder) => {
+    if (!confirm(`Delete draft Change Order "${co.title}"? This cannot be undone.`)) return;
+    setIsLoading(true);
+    try {
+      const res = await fetch(`/api/change-orders/${co.id}`, { method: "DELETE" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(data.error || "Failed to delete draft Change Order.");
+        return;
+      }
+      setChangeOrders((prev) => prev.filter((item) => item.id !== co.id));
+      router.refresh();
+    } catch {
+      alert("Network error while deleting Change Order.");
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   const handleCreateChangeOrder = async () => {
     setCoFormError("");
     if (!coTitle.trim()) { setCoFormError("Title is required."); return; }
@@ -806,7 +836,7 @@ export default function ProjectWorkspace({
       setCoFormError("Estimated cost must be a positive number greater than 0.");
       return;
     }
-    if (project.budget > 0 && coProjectedTotal > coBudgetThreshold) {
+    if (!editingCoId && project.budget > 0 && coProjectedTotal > coBudgetThreshold) {
       setCoFormError(
         `Denied: Cumulative total ($${coProjectedTotal.toLocaleString()} = ${coProjectedPct}%) exceeds 25% of project budget ($${coBudgetThreshold.toLocaleString()} max).`
       );
@@ -819,42 +849,58 @@ export default function ProjectWorkspace({
     setIsLoading(true);
 
     try {
-      const res = await fetch("/api/change-orders", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          title: coTitle.trim(),
-          description: coDesc.trim(),
-          estimatedCost: parsedCost,
-          projectId: project.id,
-        }),
-      });
+      const res = editingCoId
+        ? await fetch(`/api/change-orders/${editingCoId}`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "edit",
+              title: coTitle.trim(),
+              description: coDesc.trim(),
+              estimatedCost: parsedCost,
+            }),
+          })
+        : await fetch("/api/change-orders", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              title: coTitle.trim(),
+              description: coDesc.trim(),
+              estimatedCost: parsedCost,
+              projectId: project.id,
+            }),
+          });
 
       const data = await res.json();
       if (!res.ok) {
-        setCoFormError(data.error || "Failed to create change order.");
+        setCoFormError(data.error || (editingCoId ? "Failed to update change order." : "Failed to create change order."));
         return;
       }
 
-      let createdCO = data.changeOrder;
+      let savedCO = data.changeOrder;
 
       // Upload consultant request letter if selected in the modal
-      if (coLetterFile && createdCO?.id) {
+      if (coLetterFile && savedCO?.id) {
         const fd = new FormData();
         fd.append("file", coLetterFile);
-        const letterRes = await fetch(`/api/change-orders/${createdCO.id}/letter`, {
+        const letterRes = await fetch(`/api/change-orders/${savedCO.id}/letter`, {
           method: "POST",
           body: fd,
         });
-        const letterData = await letterRes.json();
+        const letterData = await letterRes.json().catch(() => ({}));
         if (letterRes.ok && letterData.changeOrder) {
-          createdCO = letterData.changeOrder;
+          savedCO = letterData.changeOrder;
         } else {
-          alert(`Change Order created, but letter upload failed: ${letterData.error || "Unknown error"}`);
+          alert(`Change Order saved, but letter upload failed: ${letterData.error || "Unknown error"}`);
         }
       }
 
-      setChangeOrders((prev) => [createdCO, ...prev]);
+      if (editingCoId) {
+        setChangeOrders((prev) => prev.map((item) => (item.id === editingCoId ? savedCO : item)));
+      } else {
+        setChangeOrders((prev) => [savedCO, ...prev]);
+      }
+      setEditingCoId(null);
       setCoTitle("");
       setCoDesc("");
       setCoCost("");
@@ -2171,9 +2217,21 @@ export default function ProjectWorkspace({
                               <button onClick={handleCOPrint} className="btn btn-secondary" style={{ fontSize: "11px", padding: "6px 12px" }}>🖨️ Print / PDF</button>
 
                               {isPM && co.workflowStage === "INITIATED" && (
-                                <button onClick={() => doCOAction("pm_send_to_ce")} className="btn btn-primary" style={{ fontSize: "11px", padding: "6px 12px", backgroundColor: "var(--accent)", border: "none" }}>
-                                  📤 Send to Construction Engineer
-                                </button>
+                                <>
+                                  <button onClick={() => doCOAction("pm_send_to_ce")} className="btn btn-primary" style={{ fontSize: "11px", padding: "6px 12px", backgroundColor: "var(--accent)", border: "none" }}>
+                                    📤 Send to Construction Engineer
+                                  </button>
+                                  {isCoCreator && co.status === "DRAFT" && (
+                                    <>
+                                      <button onClick={() => openEditCO(co)} className="btn btn-secondary" style={{ fontSize: "11px", padding: "6px 12px" }}>
+                                        ✏️ Edit Draft
+                                      </button>
+                                      <button onClick={() => handleDeleteCO(co)} disabled={isLoading} className="btn btn-secondary" style={{ fontSize: "11px", padding: "6px 12px", borderColor: "var(--error)", color: "var(--error)" }}>
+                                        🗑️ Delete Draft
+                                      </button>
+                                    </>
+                                  )}
+                                </>
                               )}
                               {isCE && co.workflowStage === "CE_REVIEW" && (
                                 <button onClick={() => doCOAction("ce_send_to_se")} className="btn btn-primary" style={{ fontSize: "11px", padding: "6px 12px", backgroundColor: "#3b82f6", border: "none" }}>
@@ -2919,8 +2977,8 @@ export default function ProjectWorkspace({
         <div style={{ position: "fixed", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.6)", backdropFilter: "blur(4px)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: "24px" }}>
           <div className="glass-panel" style={{ width: "100%", maxWidth: "520px", padding: "32px", margin: "auto", backgroundColor: "var(--bg-surface)", color: "var(--text-primary)" }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "20px" }}>
-              <h4 style={{ fontSize: "18px", fontWeight: 700 }}>Request Change Order</h4>
-              <button style={{ background: "none", border: "none", fontSize: "20px", cursor: "pointer", color: "var(--text-secondary)" }} onClick={() => { setIsCOModalOpen(false); setCoFormError(""); setCoLetterFile(null); }}>&times;</button>
+              <h4 style={{ fontSize: "18px", fontWeight: 700 }}>{editingCoId ? "Edit Change Order Draft" : "Request Change Order"}</h4>
+              <button style={{ background: "none", border: "none", fontSize: "20px", cursor: "pointer", color: "var(--text-secondary)" }} onClick={() => { setIsCOModalOpen(false); setEditingCoId(null); setCoFormError(""); setCoLetterFile(null); }}>&times;</button>
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
               <div>
@@ -2950,7 +3008,7 @@ export default function ProjectWorkspace({
                   onChange={(e) => setCoLetterFile(e.target.files?.[0] || null)}
                   style={{ width: "100%", fontSize: "12px" }}
                 />
-                <span style={{ fontSize: "10px", color: "var(--text-muted)" }}>Required before the Change Order can be submitted to Site Engineer.</span>
+                <span style={{ fontSize: "10px", color: "var(--text-muted)" }}>Optional — can also be uploaded after saving while in Draft (PM).</span>
               </div>
               {coFormError && (
                 <div style={{ padding: "10px 14px", borderRadius: "var(--radius-sm)", backgroundColor: "rgba(239,68,68,0.1)", border: "1px solid var(--error)", color: "var(--error)", fontSize: "13px", fontWeight: 600 }}>
@@ -2958,14 +3016,14 @@ export default function ProjectWorkspace({
                 </div>
               )}
               <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", marginTop: "10px" }}>
-                <button type="button" className="btn btn-secondary" onClick={() => { setIsCOModalOpen(false); setCoFormError(""); setCoLetterFile(null); }}>Cancel</button>
+                <button type="button" className="btn btn-secondary" onClick={() => { setIsCOModalOpen(false); setEditingCoId(null); setCoFormError(""); setCoLetterFile(null); }}>Cancel</button>
                 <button
                   type="button"
                   className="btn btn-primary"
                   style={{ backgroundColor: "var(--accent)", border: "none" }}
-                  disabled={isLoading || coDraftExceedsGate}
+                  disabled={isLoading || (!editingCoId && coDraftExceedsGate)}
                   onClick={handleCreateChangeOrder}
-                >{isLoading ? "Submitting..." : "Submit Request"}</button>
+                >{isLoading ? "Saving..." : editingCoId ? "Save Changes" : "Save Draft"}</button>
               </div>
             </div>
           </div>

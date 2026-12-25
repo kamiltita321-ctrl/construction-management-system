@@ -124,6 +124,58 @@ export async function PUT(
       );
     }
 
+    // ── Edit draft Change Order metadata (PM only, before sending to CE) ──
+    if (action === "edit") {
+      if (!isPM || co.requesterId !== userId || stage !== "INITIATED" || co.status !== OrderStatus.DRAFT) {
+        return NextResponse.json(
+          { error: "Only the initiating Project Manager can edit a Change Order while it is in Draft (PM) stage." },
+          { status: 403 }
+        );
+      }
+
+      const updateData: { title?: string; description?: string; estimatedCost?: number } = {};
+      if (body.title !== undefined) {
+        const trimmedTitle = String(body.title).trim();
+        if (!trimmedTitle) {
+          return NextResponse.json({ error: "Title cannot be empty." }, { status: 400 });
+        }
+        updateData.title = trimmedTitle;
+      }
+      if (body.description !== undefined) {
+        const trimmedDesc = String(body.description).trim();
+        if (!trimmedDesc) {
+          return NextResponse.json({ error: "Description cannot be empty." }, { status: 400 });
+        }
+        updateData.description = trimmedDesc;
+      }
+      if (body.estimatedCost !== undefined) {
+        const parsedCost = Number(body.estimatedCost);
+        if (!Number.isFinite(parsedCost) || parsedCost <= 0) {
+          return NextResponse.json({ error: "Estimated cost must be a positive number." }, { status: 400 });
+        }
+        updateData.estimatedCost = parsedCost;
+      }
+
+      await prisma.changeOrder.update({
+        where: { id },
+        data: updateData,
+        select: { id: true },
+      });
+
+      const updatedCO = await prisma.changeOrder.findUnique({
+        where: { id },
+        include: {
+          project: { select: { name: true, code: true, budget: true } },
+          requester: { select: { firstName: true, lastName: true, role: true } },
+          approver: { select: { firstName: true, lastName: true } },
+          history: { orderBy: { createdAt: "desc" } },
+          comments: { orderBy: { createdAt: "asc" } },
+        },
+      });
+
+      return NextResponse.json({ changeOrder: updatedCO });
+    }
+
     const actorName = `${firstName} ${lastName}`;
     const note = String(body.note || body.comment || "").trim();
     const notifTitle = `Change Order: ${co.title}`;

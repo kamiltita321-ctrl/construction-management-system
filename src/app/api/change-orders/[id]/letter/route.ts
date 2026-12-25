@@ -105,24 +105,24 @@ export async function POST(
 
     const actorName = `${firstName} ${lastName}`;
 
-    await prisma.$transaction(async (tx) => {
-      await tx.changeOrder.update({
-        where: { id },
-        data: { requestLetterUrl: fileUrl },
-      });
+    await prisma.changeOrder.update({
+      where: { id },
+      data: { requestLetterUrl: fileUrl },
+      select: { id: true },
+    });
 
-      await tx.changeOrderHistory.create({
-        data: {
-          changeOrderId: id,
-          fromStage: co.workflowStage,
-          toStage: co.workflowStage,
-          action: "ATTACH_LETTER",
-          actorId: userId,
-          actorName,
-          actorRole: role,
-          note: `Uploaded consultant request letter: ${safeBase}`,
-        },
-      });
+    await prisma.changeOrderHistory.create({
+      data: {
+        changeOrderId: id,
+        fromStage: co.workflowStage,
+        toStage: co.workflowStage,
+        action: "ATTACH_LETTER",
+        actorId: userId,
+        actorName,
+        actorRole: role,
+        note: `Uploaded consultant request letter: ${safeBase}`,
+      },
+      select: { id: true },
     });
 
     const fresh = await prisma.changeOrder.findUnique({
@@ -139,7 +139,13 @@ export async function POST(
     return NextResponse.json({ changeOrder: fresh, fileUrl }, { status: 201 });
   } catch (error: any) {
     console.error("POST /api/change-orders/[id]/letter error:", error);
-    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
+    if (error?.code === "EROFS" || error?.code === "EACCES") {
+      return NextResponse.json(
+        { error: "Server filesystem is read-only — cannot save uploaded letter directly to disk in this environment." },
+        { status: 500 }
+      );
+    }
+    return NextResponse.json({ error: error?.message || "Internal server error" }, { status: 500 });
   }
 }
 
@@ -181,24 +187,24 @@ export async function DELETE(
 
     const actorName = `${firstName} ${lastName}`;
 
-    await prisma.$transaction(async (tx) => {
-      await tx.changeOrder.update({
-        where: { id },
-        data: { requestLetterUrl: null },
-      });
+    await prisma.changeOrder.update({
+      where: { id },
+      data: { requestLetterUrl: null },
+      select: { id: true },
+    });
 
-      await tx.changeOrderHistory.create({
-        data: {
-          changeOrderId: id,
-          fromStage: co.workflowStage,
-          toStage: co.workflowStage,
-          action: "REMOVE_LETTER",
-          actorId: userId,
-          actorName,
-          actorRole: role,
-          note: "Removed consultant request letter.",
-        },
-      });
+    await prisma.changeOrderHistory.create({
+      data: {
+        changeOrderId: id,
+        fromStage: co.workflowStage,
+        toStage: co.workflowStage,
+        action: "REMOVE_LETTER",
+        actorId: userId,
+        actorName,
+        actorRole: role,
+        note: "Removed consultant request letter.",
+      },
+      select: { id: true },
     });
 
     const fresh = await prisma.changeOrder.findUnique({
@@ -215,6 +221,6 @@ export async function DELETE(
     return NextResponse.json({ changeOrder: fresh });
   } catch (error: any) {
     console.error("DELETE /api/change-orders/[id]/letter error:", error);
-    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
+    return NextResponse.json({ error: error?.message || "Internal server error" }, { status: 500 });
   }
 }
