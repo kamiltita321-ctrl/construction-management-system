@@ -28,18 +28,13 @@ export async function GET() {
 
     const pendingCounts: Record<string, number> = {
       INITIATED: 0,
+      CE_REVIEW: 0,
       SE_EXECUTION: 0,
-      CE_QC: 0,
-      PM_APPROVAL: 0,
-      CONSULTANT_REVIEW: 0,
       COMPLETED: 0,
-      REJECTED: 0,
     };
 
     for (const co of changeOrders) {
-      if (co.status === OrderStatus.REJECTED) {
-        pendingCounts.REJECTED += 1;
-      } else if (pendingCounts[co.workflowStage] !== undefined) {
+      if (pendingCounts[co.workflowStage] !== undefined) {
         pendingCounts[co.workflowStage] += 1;
       }
     }
@@ -51,7 +46,7 @@ export async function GET() {
   }
 }
 
-// POST /api/change-orders - Create Change Order (Construction Engineer ONLY per workflow spec)
+// POST /api/change-orders - Create Change Order (Project Manager initiates per one-way workflow)
 export async function POST(req: NextRequest) {
   try {
     const auth = await verifyApiAuth();
@@ -59,10 +54,10 @@ export async function POST(req: NextRequest) {
 
     const { role, userId, firstName, lastName } = auth.session;
 
-    // Strict spec enforcement: ONLY the Construction Engineer can initiate Change Orders
-    if (role !== Role.CONSTRUCTION_ENGINEER) {
+    // One-way Change Order workflow: initiated by the Project Manager
+    if (role !== Role.PROJECT_MANAGER) {
       return NextResponse.json(
-        { error: "Only the Construction Engineer can initiate Change Orders." },
+        { error: "Only the Project Manager can initiate Change Orders." },
         { status: 403 }
       );
     }

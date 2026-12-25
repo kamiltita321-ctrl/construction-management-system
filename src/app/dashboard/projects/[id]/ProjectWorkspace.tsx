@@ -280,8 +280,8 @@ export default function ProjectWorkspace({
   // Change orders: PM approves at PM_APPROVAL; Consultant (Head Office) accepts/rejects at CONSULTANT_REVIEW
   const canApproveCO = isHeadOffice || isPM;
 
-  // Change orders initiated strictly by Construction Engineer
-  const canRequestCO = isCE;
+  // One-way Change Order workflow: initiated by the Project Manager and sent to Site Engineer
+  const canRequestCO = isPM;
 
   // Live 25% Budget Hard Gate computation (non-rejected COs)
   const coBudgetThreshold = Number((project.budget * 0.25).toFixed(2));
@@ -1399,37 +1399,25 @@ export default function ProjectWorkspace({
                   <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
                     {tasks.map(task => {
                       const stageColors: Record<string, { bg: string; color: string }> = {
-                        INITIATED:         { bg: "#6366f122", color: "#6366f1" },
-                        SE_EXECUTION:      { bg: "#f59e0b22", color: "#f59e0b" },
-                        CE_QC_REVIEW:      { bg: "#3b82f622", color: "#3b82f6" },
-                        PM_APPROVAL:       { bg: "#8b5cf622", color: "#8b5cf6" },
-                        CONSULTANT_REVIEW: { bg: "#14b8a622", color: "#14b8a6" },
-                        COMPLETED:         { bg: "#22c55e22", color: "#22c55e" },
+                        INITIATED:    { bg: "#6366f122", color: "#6366f1" },
+                        SE_EXECUTION: { bg: "#f59e0b22", color: "#f59e0b" },
+                        COMPLETED:    { bg: "#22c55e22", color: "#22c55e" },
                       };
                       const stageLabels: Record<string, string> = {
-                        INITIATED: "Initiated (CE)", SE_EXECUTION: "SE Executing", CE_QC_REVIEW: "CE QC Review", PM_APPROVAL: "PM Approval", CONSULTANT_REVIEW: "Consultant Review", COMPLETED: "Completed",
+                        INITIATED:    "Draft (CE)",
+                        SE_EXECUTION: "Sent to SE",
+                        COMPLETED:    "Completed",
                       };
                       const awaitingLabels: Record<string, string> = {
-                        INITIATED: "Construction Engineer to submit",
-                        SE_EXECUTION: "Site Engineer to review & submit back",
-                        CE_QC_REVIEW: "Construction Engineer to verify QC",
-                        PM_APPROVAL: "Project Manager to approve/reject",
-                        CONSULTANT_REVIEW: "Consultant (Leadership) to accept/reject",
-                        COMPLETED: "Work Order Completed",
+                        INITIATED:    "Not sent yet — CE must click Send to Site Engineer",
+                        SE_EXECUTION: "Site Engineer to complete work",
+                        COMPLETED:    "Work Order Completed",
                       };
                       const actionLabels: Record<string, string> = {
-                        CREATE: "Created Work Order",
+                        CREATE: "Created Work Order (Draft)",
                         ADD_COMMENT: "Comment Added",
-                        submit_to_se: "Submitted to Site Engineer",
-                        se_submit_to_ce: "Submitted back to CE",
-                        se_return_to_ce: "Returned to CE",
-                        ce_approve_to_pm: "Final QC Verified → PM",
-                        ce_return_to_se: "Returned to Site Engineer",
-                        pm_approve: "Approved by PM → Consultant",
-                        pm_return: "Returned for Correction",
-                        pm_reject: "Rejected by PM",
-                        consultant_accept: "Accepted & Completed by Consultant",
-                        consultant_reject: "Rejected by Consultant → PM",
+                        submit_to_se: "Sent to Site Engineer",
+                        se_complete: "Marked Completed by Site Engineer",
                       };
                       const sc = stageColors[task.workflowStage] || { bg: "var(--bg-base)", color: "var(--text-secondary)" };
 
@@ -1528,12 +1516,9 @@ export default function ProjectWorkspace({
                         };
 
                         const ceEntry =
-                          findLatestAction(["ce_approve_to_pm"]) ||
                           findLatestAction(["submit_to_se"]) ||
                           findLatestAction(["CREATE"]);
-                        const seEntry = findLatestAction(["se_submit_to_ce"]);
-                        const pmEntry = findLatestAction(["pm_approve"]);
-                        const consultantEntry = findLatestAction(["consultant_accept"]);
+                        const seEntry = findLatestAction(["se_complete"]);
 
                         const buildSigBlock = (
                           roleTitle: string,
@@ -1544,10 +1529,8 @@ export default function ProjectWorkspace({
                           if (entry) {
                             const signedDate = new Date(entry.createdAt).toLocaleString();
                             const isFinalSign =
-                              entry.action === "ce_approve_to_pm" ||
-                              entry.action === "se_submit_to_ce" ||
-                              entry.action === "pm_approve" ||
-                              entry.action === "consultant_accept";
+                              entry.action === "submit_to_se" ||
+                              entry.action === "se_complete";
                             const stampColor = isFinalSign ? "#047857" : "#4338ca";
                             const stampBg = isFinalSign ? "#ecfdf5" : "#eef2ff";
                             const stampBorder = isFinalSign ? "#10b981" : "#6366f1";
@@ -1591,7 +1574,7 @@ export default function ProjectWorkspace({
                             .kv td:first-child{font-weight:700;background:#f5f5f5;width:190px}
                             .sec{margin-top:24px}
                             .sec-t{font-weight:700;font-size:13px;border-bottom:1px solid #ccc;padding-bottom:5px;margin-bottom:12px;text-transform:uppercase;letter-spacing:0.4px}
-                            .sig{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:14px}
+                            .sig{display:grid;grid-template-columns:repeat(2,1fr);gap:14px;margin-top:14px}
                             .sig-card{border:1px solid #cbd5e1;border-radius:6px;padding:10px;display:flex;flex-direction:column;justify-content:space-between;min-height:150px;background:#fff;page-break-inside:avoid}
                             .sig-card.pending{border-style:dashed;background:#fafafa}
                             .sig-role{font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:0.3px;color:#0f172a;text-align:center}
@@ -1620,10 +1603,8 @@ export default function ProjectWorkspace({
                           <div class="sec"><div class="sec-t">Work Scope &amp; Description</div><p style="font-size:12px;line-height:1.6;white-space:pre-wrap">${escapeHtml(task.description || "No description provided.")}</p></div>
                           <div class="sec"><div class="sec-t">Workflow Role Signatures</div>
                             <div class="sig">
-                              ${buildSigBlock("Construction Engineer", "VERIFIED", ceEntry, creatorName)}
-                              ${buildSigBlock("Site Engineer", "REVIEWED", seEntry)}
-                              ${buildSigBlock("Project Manager", "APPROVED", pmEntry, pmFallback)}
-                              ${buildSigBlock("Consultant", "ACCEPTED", consultantEntry)}
+                              ${buildSigBlock("Construction Engineer", "SENT", ceEntry, creatorName)}
+                              ${buildSigBlock("Site Engineer", "COMPLETED", seEntry)}
                             </div>
                           </div>
                           ${buildPrintFooterHtml(metadata)}
@@ -1693,51 +1674,13 @@ export default function ProjectWorkspace({
                               )}
                               {isCE && task.workflowStage === "INITIATED" && (
                                 <button onClick={() => doAction("submit_to_se")} className="btn btn-primary" style={{ fontSize: "11px", padding: "6px 12px", backgroundColor: "var(--accent)", border: "none" }}>
-                                  📤 Submit to Site Engineer
+                                  📤 Send to Site Engineer
                                 </button>
                               )}
-                              {isCE && task.workflowStage === "CE_QC_REVIEW" && (
-                                <>
-                                  <button onClick={() => doAction("ce_approve_to_pm")} className="btn btn-primary" style={{ fontSize: "11px", padding: "6px 12px", backgroundColor: "#22c55e", border: "none" }}>
-                                    ✅ Verify QC &amp; Send to PM
-                                  </button>
-                                  <button onClick={() => doAction("ce_return_to_se")} className="btn btn-secondary" style={{ fontSize: "11px", padding: "6px 12px" }}>
-                                    ↩ Return to SE
-                                  </button>
-                                </>
-                              )}
                               {isSE && task.workflowStage === "SE_EXECUTION" && (
-                                <>
-                                  <button onClick={() => doAction("se_submit_to_ce")} className="btn btn-primary" style={{ fontSize: "11px", padding: "6px 12px", backgroundColor: "#3b82f6", border: "none" }}>
-                                    📤 Submit Back to CE
-                                  </button>
-                                  <button onClick={() => doAction("se_return_to_ce")} className="btn btn-secondary" style={{ fontSize: "11px", padding: "6px 12px" }}>
-                                    ↩ Return to CE
-                                  </button>
-                                </>
-                              )}
-                              {isPM && currentUser.id === project.manager.id && task.workflowStage === "PM_APPROVAL" && (
-                                <>
-                                  <button onClick={() => doAction("pm_approve")} className="btn btn-primary" style={{ fontSize: "11px", padding: "6px 12px", backgroundColor: "#22c55e", border: "none" }}>
-                                    ✅ Approve to Consultant
-                                  </button>
-                                  <button onClick={() => doAction("pm_return")} className="btn btn-secondary" style={{ fontSize: "11px", padding: "6px 12px" }}>
-                                    ↩ Return for Correction
-                                  </button>
-                                  <button onClick={() => doAction("pm_reject")} className="btn btn-secondary" style={{ fontSize: "11px", padding: "6px 12px", borderColor: "var(--error)", color: "var(--error)" }}>
-                                    ✖ Reject Work Order
-                                  </button>
-                                </>
-                              )}
-                              {isHeadOffice && task.workflowStage === "CONSULTANT_REVIEW" && task.status === "APPROVED" && (
-                                <>
-                                  <button onClick={() => doAction("consultant_accept")} className="btn btn-primary" style={{ fontSize: "11px", padding: "6px 12px", backgroundColor: "#14b8a6", border: "none" }}>
-                                    🎉 Consultant Accept &amp; Close
-                                  </button>
-                                  <button onClick={() => doAction("consultant_reject")} className="btn btn-secondary" style={{ fontSize: "11px", padding: "6px 12px", borderColor: "var(--error)", color: "var(--error)" }}>
-                                    ✖ Reject to PM
-                                  </button>
-                                </>
+                                <button onClick={() => doAction("se_complete")} className="btn btn-primary" style={{ fontSize: "11px", padding: "6px 12px", backgroundColor: "#22c55e", border: "none" }}>
+                                  ✅ Mark Work Completed
+                                </button>
                               )}
                             </div>
                           </div>
@@ -1868,55 +1811,45 @@ export default function ProjectWorkspace({
                 </div>
 
                 {changeOrders.length === 0 ? (
-                  <div className="glass-panel" style={{ padding: "40px", textAlign: "center", color: "var(--text-muted)" }}><div style={{ fontSize: "36px", marginBottom: "8px" }}>💸</div><p>No change orders yet. Construction Engineers can initiate them.</p></div>
+                  <div className="glass-panel" style={{ padding: "40px", textAlign: "center", color: "var(--text-muted)" }}><div style={{ fontSize: "36px", marginBottom: "8px" }}>💸</div><p>No change orders yet. Project Managers can initiate them.</p></div>
                 ) : (
                   <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
                     {changeOrders.map(co => {
                       const coStageColors: Record<string, { bg: string; color: string }> = {
-                        INITIATED:         { bg: "#6366f122", color: "#6366f1" },
-                        SE_EXECUTION:      { bg: "#f59e0b22", color: "#f59e0b" },
-                        CE_QC:             { bg: "#3b82f622", color: "#3b82f6" },
-                        PM_APPROVAL:       { bg: "#8b5cf622", color: "#8b5cf6" },
-                        CONSULTANT_REVIEW: { bg: "#14b8a622", color: "#14b8a6" },
-                        COMPLETED:         { bg: "#22c55e22", color: "#22c55e" },
+                        INITIATED:    { bg: "#6366f122", color: "#6366f1" },
+                        CE_REVIEW:    { bg: "#3b82f622", color: "#3b82f6" },
+                        SE_EXECUTION: { bg: "#f59e0b22", color: "#f59e0b" },
+                        COMPLETED:    { bg: "#22c55e22", color: "#22c55e" },
                       };
                       const coStageLabels: Record<string, string> = {
-                        INITIATED: "Initiated (CE)", SE_EXECUTION: "SE Reviewing", CE_QC: "CE Final Check",
-                        PM_APPROVAL: "PM Approval", CONSULTANT_REVIEW: "Consultant Review", COMPLETED: "Completed",
+                        INITIATED:    "Draft (PM)",
+                        CE_REVIEW:    "Sent to CE",
+                        SE_EXECUTION: "Sent to SE",
+                        COMPLETED:    "Completed",
                       };
                       const coActionLabels: Record<string, string> = {
-                        CREATE: "Created Change Order",
+                        CREATE: "Created Change Order (Draft)",
                         ADD_COMMENT: "Comment Added",
-                        ATTACH_LETTER: "Letter Uploaded",
-                        REMOVE_LETTER: "Letter Removed",
+                        ATTACH_LETTER: "Consultant Letter Uploaded",
+                        REMOVE_LETTER: "Consultant Letter Removed",
                         BUDGET_GATE_DENIED: "Budget Gate Denied (>25%)",
-                        submit_to_se: "Submitted to Site Engineer",
-                        se_submit_to_ce: "Submitted back to CE",
-                        se_return_to_ce: "Returned to CE",
-                        ce_approve_to_pm: "Final QC Verified → PM",
-                        ce_return_to_se: "Returned to Site Engineer",
-                        pm_approve: "Approved by PM → Consultant",
-                        pm_return: "Returned for Correction",
-                        pm_reject: "Rejected by PM",
-                        consultant_accept: "Accepted & Completed by Consultant",
-                        consultant_reject: "Rejected by Consultant → PM",
+                        pm_send_to_ce: "Sent to Construction Engineer",
+                        ce_send_to_se: "Sent to Site Engineer",
+                        se_complete: "Marked Completed by Site Engineer",
                       };
                       const coAwaitingLabels: Record<string, string> = {
-                        INITIATED: "Construction Engineer to attach letter & submit",
-                        SE_EXECUTION: "Site Engineer to review & submit back",
-                        CE_QC: "Construction Engineer to verify QC",
-                        PM_APPROVAL: "Project Manager to approve/reject",
-                        CONSULTANT_REVIEW: "Consultant (Leadership) to accept/reject",
-                        COMPLETED: "Change Order Completed",
+                        INITIATED:    "Not sent yet — PM must click Send to CE",
+                        CE_REVIEW:    "Construction Engineer to send to Site Engineer",
+                        SE_EXECUTION: "Site Engineer to complete work",
+                        COMPLETED:    "Change Order Completed",
                       };
                       const coSc = coStageColors[co.workflowStage] || { bg: "var(--bg-base)", color: "var(--text-secondary)" };
                       const coPctOfBudget = project.budget > 0 ? ((co.estimatedCost / project.budget) * 100).toFixed(2) : "0.00";
                       const isCoCreator = co.requesterId ? co.requesterId === currentUser.id : true;
                       const canManageThisLetter =
-                        co.workflowStage !== "CONSULTANT_REVIEW" &&
-                        co.workflowStage !== "COMPLETED" &&
-                        ((isCE && isCoCreator && (co.workflowStage === "INITIATED" || co.workflowStage === "CE_QC")) ||
-                          (isPM && currentUser.id === project.manager.id && co.workflowStage === "PM_APPROVAL"));
+                        isPM &&
+                        (isCoCreator || currentUser.id === project.manager.id) &&
+                        co.workflowStage === "INITIATED";
 
                       const doCOAction = async (action: string) => {
                         let returnReason = "";
@@ -2029,7 +1962,7 @@ export default function ProjectWorkspace({
                           alert("Pop-up blocked. Please allow pop-ups to print this Change Order.");
                           return;
                         }
-                        const stageOrder = ["INITIATED", "SE_EXECUTION", "CE_QC", "PM_APPROVAL", "CONSULTANT_REVIEW", "COMPLETED"];
+                        const stageOrder = ["INITIATED", "CE_REVIEW", "SE_EXECUTION", "COMPLETED"];
                         const stageIdx = stageOrder.indexOf(co.workflowStage);
                         const chronologicalHistory = (co.history || []).slice().reverse();
 
@@ -2042,13 +1975,11 @@ export default function ProjectWorkspace({
                           return null;
                         };
 
-                        const ceEntry =
-                          findLatestAction(["ce_approve_to_pm"]) ||
-                          findLatestAction(["submit_to_se"]) ||
+                        const pmEntry =
+                          findLatestAction(["pm_send_to_ce"]) ||
                           findLatestAction(["CREATE"]);
-                        const seEntry = findLatestAction(["se_submit_to_ce"]);
-                        const pmEntry = findLatestAction(["pm_approve"]);
-                        const consultantEntry = findLatestAction(["consultant_accept"]);
+                        const ceEntry = findLatestAction(["ce_send_to_se"]);
+                        const seEntry = findLatestAction(["se_complete"]);
 
                         const buildSigBlock = (
                           roleTitle: string,
@@ -2059,10 +1990,9 @@ export default function ProjectWorkspace({
                           if (entry) {
                             const signedDate = new Date(entry.createdAt).toLocaleString();
                             const isFinalSign =
-                              entry.action === "ce_approve_to_pm" ||
-                              entry.action === "se_submit_to_ce" ||
-                              entry.action === "pm_approve" ||
-                              entry.action === "consultant_accept";
+                              entry.action === "pm_send_to_ce" ||
+                              entry.action === "ce_send_to_se" ||
+                              entry.action === "se_complete";
                             const stampColor = isFinalSign ? "#047857" : "#4338ca";
                             const stampBg = isFinalSign ? "#ecfdf5" : "#eef2ff";
                             const stampBorder = isFinalSign ? "#10b981" : "#6366f1";
@@ -2118,7 +2048,7 @@ export default function ProjectWorkspace({
                             .sec-t{font-weight:700;font-size:13px;border-bottom:1px solid #ccc;padding-bottom:5px;margin-bottom:10px;text-transform:uppercase;letter-spacing:0.4px}
                             .wf{display:flex;gap:6px;flex-wrap:wrap}
                             .wf-s{padding:5px 10px;border-radius:4px;font-size:11px;font-weight:700}
-                            .sig{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:14px}
+                            .sig{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:14px}
                             .sig-card{border:1px solid #cbd5e1;border-radius:6px;padding:10px;display:flex;flex-direction:column;justify-content:space-between;min-height:150px;background:#fff;page-break-inside:avoid}
                             .sig-card.pending{border-style:dashed;background:#fafafa}
                             .sig-role{font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:0.3px;color:#0f172a;text-align:center}
@@ -2153,12 +2083,11 @@ export default function ProjectWorkspace({
                           <div class="sec"><div class="sec-t">Workflow Audit History</div>
                             ${historyRows ? `<table><thead><tr><th>Date/Time</th><th>Actor</th><th>Action</th><th>Transition</th><th>Note</th></tr></thead><tbody>${historyRows}</tbody></table>` : `<p style="font-size:12px;color:#666">No workflow history recorded.</p>`}
                           </div>
-                          <div class="sec"><div class="sec-t">Approval Signatures &amp; Electronic Verification</div>
+                          <div class="sec"><div class="sec-t">Workflow Signatures</div>
                             <div class="sig">
-                              ${buildSigBlock("Construction Engineer", "VERIFIED", ceEntry, requesterFullName)}
-                              ${buildSigBlock("Site Engineer", "REVIEWED", seEntry)}
-                              ${buildSigBlock("Project Manager", "APPROVED", pmEntry, pmFallback)}
-                              ${buildSigBlock("Consultant", "ACCEPTED", consultantEntry)}
+                              ${buildSigBlock("Project Manager", "SENT", pmEntry, requesterFullName)}
+                              ${buildSigBlock("Construction Engineer", "DISPATCHED", ceEntry)}
+                              ${buildSigBlock("Site Engineer", "COMPLETED", seEntry)}
                             </div>
                           </div>
                           ${buildPrintFooterHtml(metadata)}
@@ -2205,7 +2134,7 @@ export default function ProjectWorkspace({
                                     )}
                                   </span>
                                 ) : (
-                                  <span style={{ color: "var(--warning)" }}>⚠️ Consultant request letter required</span>
+                                  <span style={{ color: "var(--text-muted)" }}>No request letter attached (optional)</span>
                                 )}
                               </div>
 
@@ -2241,35 +2170,20 @@ export default function ProjectWorkspace({
                             <div style={{ display: "flex", flexDirection: "column", gap: "6px", minWidth: "180px", flexShrink: 0 }}>
                               <button onClick={handleCOPrint} className="btn btn-secondary" style={{ fontSize: "11px", padding: "6px 12px" }}>🖨️ Print / PDF</button>
 
-                              {isCE && co.workflowStage === "INITIATED" && (
-                                <button onClick={() => doCOAction("submit_to_se")} className="btn btn-primary" style={{ fontSize: "11px", padding: "6px 12px", backgroundColor: "var(--accent)", border: "none" }}>
-                                  📤 Submit to Site Engineer
+                              {isPM && co.workflowStage === "INITIATED" && (
+                                <button onClick={() => doCOAction("pm_send_to_ce")} className="btn btn-primary" style={{ fontSize: "11px", padding: "6px 12px", backgroundColor: "var(--accent)", border: "none" }}>
+                                  📤 Send to Construction Engineer
+                                </button>
+                              )}
+                              {isCE && co.workflowStage === "CE_REVIEW" && (
+                                <button onClick={() => doCOAction("ce_send_to_se")} className="btn btn-primary" style={{ fontSize: "11px", padding: "6px 12px", backgroundColor: "#3b82f6", border: "none" }}>
+                                  📤 Send to Site Engineer
                                 </button>
                               )}
                               {isSE && co.workflowStage === "SE_EXECUTION" && (
-                                <>
-                                  <button onClick={() => doCOAction("se_submit_to_ce")} className="btn btn-primary" style={{ fontSize: "11px", padding: "6px 12px", backgroundColor: "#3b82f6", border: "none" }}>📤 Submit Back to CE</button>
-                                  <button onClick={() => doCOAction("se_return_to_ce")} className="btn btn-secondary" style={{ fontSize: "11px", padding: "6px 12px" }}>↩ Return to CE</button>
-                                </>
-                              )}
-                              {isCE && co.workflowStage === "CE_QC" && (
-                                <>
-                                  <button onClick={() => doCOAction("ce_approve_to_pm")} className="btn btn-primary" style={{ fontSize: "11px", padding: "6px 12px", backgroundColor: "#22c55e", border: "none" }}>✅ Verify QC &amp; Send to PM</button>
-                                  <button onClick={() => doCOAction("ce_return_to_se")} className="btn btn-secondary" style={{ fontSize: "11px", padding: "6px 12px" }}>↩ Return to SE</button>
-                                </>
-                              )}
-                              {isPM && currentUser.id === project.manager.id && co.workflowStage === "PM_APPROVAL" && (
-                                <>
-                                  <button onClick={() => doCOAction("pm_approve")} className="btn btn-primary" style={{ fontSize: "11px", padding: "6px 12px", backgroundColor: "#22c55e", border: "none" }}>✅ Approve → Consultant</button>
-                                  <button onClick={() => doCOAction("pm_return")} className="btn btn-secondary" style={{ fontSize: "11px", padding: "6px 12px" }}>↩ Return to CE</button>
-                                  <button onClick={() => doCOAction("pm_reject")} className="btn btn-secondary" style={{ fontSize: "11px", padding: "6px 12px", borderColor: "var(--error)", color: "var(--error)" }}>✖ Reject</button>
-                                </>
-                              )}
-                              {isHeadOffice && co.workflowStage === "CONSULTANT_REVIEW" && co.status === "APPROVED" && (
-                                <>
-                                  <button onClick={() => doCOAction("consultant_accept")} className="btn btn-primary" style={{ fontSize: "11px", padding: "6px 12px", backgroundColor: "#14b8a6", border: "none" }}>🎉 Consultant Accept &amp; Close</button>
-                                  <button onClick={() => doCOAction("consultant_reject")} className="btn btn-secondary" style={{ fontSize: "11px", padding: "6px 12px", borderColor: "var(--error)", color: "var(--error)" }}>✖ Reject → PM</button>
-                                </>
+                                <button onClick={() => doCOAction("se_complete")} className="btn btn-primary" style={{ fontSize: "11px", padding: "6px 12px", backgroundColor: "#22c55e", border: "none" }}>
+                                  ✅ Mark Work Completed
+                                </button>
                               )}
                             </div>
                           </div>

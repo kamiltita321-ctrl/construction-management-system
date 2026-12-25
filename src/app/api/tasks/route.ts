@@ -26,17 +26,11 @@ export async function GET() {
     const pendingCounts: Record<string, number> = {
       INITIATED: 0,
       SE_EXECUTION: 0,
-      CE_QC_REVIEW: 0,
-      PM_APPROVAL: 0,
-      CONSULTANT_REVIEW: 0,
       COMPLETED: 0,
-      REJECTED: 0,
     };
 
     for (const t of tasks) {
-      if (t.status === OrderStatus.REJECTED) {
-        pendingCounts.REJECTED += 1;
-      } else if (pendingCounts[t.workflowStage] !== undefined) {
+      if (pendingCounts[t.workflowStage] !== undefined) {
         pendingCounts[t.workflowStage] += 1;
       }
     }

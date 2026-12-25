@@ -16,20 +16,18 @@ function canManageLetter(
   userId: string,
   co: { workflowStage: string; requesterId: string; project: { managerId: string } }
 ) {
-  // Never allow modifying/deleting letter once forwarded to Consultant or Completed
-  if (co.workflowStage === "CONSULTANT_REVIEW" || co.workflowStage === "COMPLETED") {
-    return { allowed: false, reason: "Consultant request letter is locked after forwarding to the Consultant." };
+  // Never allow modifying/deleting letter once Completed
+  if (co.workflowStage === "COMPLETED") {
+    return { allowed: false, reason: "Consultant request letter is locked after completion." };
   }
-  if (role === Role.CONSTRUCTION_ENGINEER && co.requesterId === userId) {
-    if (co.workflowStage === "INITIATED" || co.workflowStage === "CE_QC") {
+  // Only the initiating Project Manager can upload/update/remove the consultant request letter
+  if (role === Role.PROJECT_MANAGER && (co.requesterId === userId || co.project.managerId === userId)) {
+    if (co.workflowStage === "INITIATED") {
       return { allowed: true };
     }
-    return { allowed: false, reason: "You can only update the letter at Initiated or CE Final Check stages." };
+    return { allowed: false, reason: "Consultant request letter can only be modified while in Draft (PM) stage." };
   }
-  if (role === Role.PROJECT_MANAGER && co.project.managerId === userId && co.workflowStage === "PM_APPROVAL") {
-    return { allowed: true };
-  }
-  return { allowed: false, reason: "You do not have permission to modify the consultant request letter at this stage." };
+  return { allowed: false, reason: "Only the Project Manager can upload or modify the consultant request letter." };
 }
 
 // POST /api/change-orders/[id]/letter - Upload validated consultant request letter

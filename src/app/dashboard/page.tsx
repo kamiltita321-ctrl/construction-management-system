@@ -76,17 +76,11 @@ export default async function DashboardPage() {
   const pendingWoCounts: Record<string, number> = {
     INITIATED: 0,
     SE_EXECUTION: 0,
-    CE_QC_REVIEW: 0,
-    PM_APPROVAL: 0,
-    CONSULTANT_REVIEW: 0,
     COMPLETED: 0,
-    REJECTED: 0,
   };
 
   for (const t of scopedTasksForCounts) {
-    if (t.status === OrderStatus.REJECTED) {
-      pendingWoCounts.REJECTED += 1;
-    } else if (pendingWoCounts[t.workflowStage] !== undefined) {
+    if (pendingWoCounts[t.workflowStage] !== undefined) {
       pendingWoCounts[t.workflowStage] += 1;
     }
   }
@@ -95,23 +89,14 @@ export default async function DashboardPage() {
   let myActionWoCount = 0;
   let myActionWoLabel = "Open Work Orders";
   if (role === Role.CONSTRUCTION_ENGINEER) {
-    myActionWoCount =
-      pendingWoCounts.INITIATED +
-      pendingWoCounts.CE_QC_REVIEW +
-      pendingWoCounts.REJECTED;
-    myActionWoLabel = "Awaiting CE Action";
+    myActionWoCount = pendingWoCounts.INITIATED;
+    myActionWoLabel = "Draft Work Orders (CE)";
   } else if (role === Role.SITE_ENGINEER) {
     myActionWoCount = pendingWoCounts.SE_EXECUTION;
-    myActionWoLabel = "Awaiting SE Review";
-  } else if (role === Role.PROJECT_MANAGER) {
-    myActionWoCount = pendingWoCounts.PM_APPROVAL;
-    myActionWoLabel = "Awaiting PM Approval";
-  } else if (role === Role.OFFICE_ENGINEER) {
-    myActionWoCount = pendingTasksCount;
-    myActionWoLabel = "My Open Tasks";
+    myActionWoLabel = "Assigned to SE";
   } else {
-    myActionWoCount = pendingWoCounts.CONSULTANT_REVIEW;
-    myActionWoLabel = "Awaiting Consultant Review";
+    myActionWoCount = pendingTasksCount;
+    myActionWoLabel = "Open Work Orders";
   }
 
   // 4. Pending change orders (strict project isolation)
