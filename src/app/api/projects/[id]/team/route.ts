@@ -3,6 +3,8 @@ import { prisma } from "@/lib/db";
 import { verifyApiAuth, requireProjectAccess, GLOBAL_PROJECT_ROLES } from "@/lib/auth-server";
 import { Role } from "@prisma/client";
 
+export const dynamic = "force-dynamic";
+
 const EXEC_ROLES: Role[] = GLOBAL_PROJECT_ROLES;
 
 // POST /api/projects/[id]/team - Add an engineer to the project
@@ -103,15 +105,13 @@ export async function GET(
     const access = await requireProjectAccess(auth.session.userId, auth.session.role, id);
     if (!access.allowed) return access.response;
 
-    // Return all field-role users that can be assigned
+    // Return all active assignable users (Head Office divisions & Project Office roles)
     const users = await prisma.user.findMany({
       where: {
         role: {
-          in: [
-            Role.CONSTRUCTION_ENGINEER,
-            Role.SITE_ENGINEER,
-            Role.OFFICE_ENGINEER,
-            Role.PROJECT_MANAGER,
+          notIn: [
+            Role.SYSTEM_ADMIN,
+            ...GLOBAL_PROJECT_ROLES,
           ],
         },
         isActive: true,

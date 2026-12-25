@@ -86,13 +86,15 @@ export async function PUT(
           }
         } 
         
-        // If user is an engineer role, update siteProjects relation
-        const isEngineer =
-          finalRole === Role.OFFICE_ENGINEER ||
-          finalRole === Role.CONSTRUCTION_ENGINEER ||
-          finalRole === Role.SITE_ENGINEER;
+        // If user is a head office division or project office / engineer role, update siteProjects relation
+        const usesSiteProjects =
+          finalRole !== Role.PROJECT_MANAGER &&
+          finalRole !== Role.GENERAL_MANAGER &&
+          finalRole !== Role.DEPUTY_GENERAL_MANAGER &&
+          finalRole !== Role.VP_OF_CONSTRUCTION &&
+          finalRole !== Role.SYSTEM_ADMIN;
 
-        if (isEngineer) {
+        if (usesSiteProjects) {
           await tx.user.update({
             where: { id },
             data: {
@@ -128,5 +130,119 @@ export async function PUT(
   } catch (error: any) {
     console.error("PUT /api/admin/users/[id] error:", error);
     return NextResponse.json({ error: "Internal server error" }, { status: 500 });
+  }
+}
+
+// DELETE /api/admin/users/[id] - Permanently remove a user (Admin only)
+export async function DELETE(
+  _req: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  try {
+    const auth = await verifyApiAuth([Role.SYSTEM_ADMIN]);
+    if (!auth.authorized) return auth.response;
+
+    const { id } = await params;
+
+    if (id === auth.session.userId) {
+      return NextResponse.json(
+        { error: "You cannot remove your own currently signed-in admin account." },
+        { status: 400 }
+      );
+    }
+
+    const user = await prisma.user.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        firstName: true,
+        lastName: true,
+      },
+    });
+
+    if (!user) {
+      return NextResponse.json({ error: "User not found." }, { status: 404 });
+    }
+
+    // Use individual count() queries (TiDB Cloud Serverless friendly)
+    const [
+      managedProjects,
+      createdTasks,
+      reportsSubmitted,
+      changeOrdersCreated,
+      summaryReports,
+      projectNotes,
+      visitorLogsLogged,
+      inspectionsLed,
+      withdrawalVouchersReq,
+      procurementRequests,
+    ] = await Promise.all([
+      prisma.project.count({ where: { managerId: id } }),
+      prisma.task.count({ where: { creatorId: id } }),
+      prisma.dailyReport.count({ where: { submitterId: id } }),
+      prisma.changeOrder.count({ where: { requesterId: id } }),
+      prisma.summaryReport.count({ where: { compilerId: id } }),
+      prisma.projectNote.count({ where: { authorId: id } }),
+      prisma.visitorLog.count({ where: { loggedById: id } }),
+      prisma.inspectionRecord.count({ where: { conductedById: id } }),
+      prisma.withdrawalVoucher.count({ where: { requestedById: id } }),
+      prisma.procurementRequest.count({ where: { requestedById: id } }),
+    ]);
+
+    const blockers: string[] = [];
+    if (managedProjects > 0) blockers.push(`${managedProjects} managed project(s)`);
+    if (createdTasks > 0) blockers.push(`${createdTasks} created work order(s)`);
+    if (reportsSubmitted > 0) blockers.push(`${reportsSubmitted} daily report(s)`);
+    if (changeOrdersCreated > 0) blockers.push(`${changeOrdersCreated} change order(s)`);
+    if (summaryReports > 0) blockers.push(`${summaryReports} summary report(s)`);
+    if (projectNotes > 0) blockers.push(`${projectNotes} project note(s)`);
+    if (visitorLogsLogged > 0) blockers.push(`${visitorLogsLogged} visitor log(s)`);
+    if (inspectionsLed > 0) blockers.push(`${inspectionsLed} inspection record(s)`);
+    if (withdrawalVouchersReq > 0) blockers.push(`${withdrawalVouchersReq} withdrawal voucher(s)`);
+    if (procurementRequests > 0) blockers.push(`${procurementRequests} procurement request(s)`);
+
+    if (blockers.length > 0) {
+      return NextResponse.json(
+        {
+          error: `Cannot remove ${user.firstName} ${user.lastName} because they are linked to historical records: ${blockers.join(", ")}. Reassign those records or deactivate the account instead.`,
+        },
+        { status: 409 }
+      );
+    }
+
+    // Clear nullable references, notifications, and M2M site project links sequentially
+    // (avoid interactive $transaction with M2M set:[] on TiDB Cloud Serverless)
+    await prisma.user.update({
+      where: { id },
+      data: { siteProjects: { set: [] } },
+      select: { id: true },
+    });
+    await Promise.all([
+      prisma.notification.deleteMany({ where: { userId: id } }),
+      prisma.task.updateMany({ where: { assigneeId: id }, data: { assigneeId: null } }),
+      prisma.changeOrder.updateMany({ where: { approverId: id }, data: { approverId: null } }),
+      prisma.visitorLog.updateMany({ where: { escortedById: id }, data: { escortedById: null } }),
+      prisma.withdrawalVoucher.updateMany({ where: { approverId: id }, data: { approverId: null } }),
+      prisma.procurementRequest.updateMany({ where: { approverId: id }, data: { approverId: null } }),
+    ]);
+
+    await prisma.user.delete({ where: { id }, select: { id: true } });
+
+    return NextResponse.json({ deleted: true, id });
+  } catch (error: any) {
+    console.error("DELETE /api/admin/users/[id] error:", error);
+    if (error?.code === "P2003") {
+      return NextResponse.json(
+        {
+          error:
+            "Cannot remove this user because they are still referenced by existing database records. Deactivate the account instead.",
+        },
+        { status: 409 }
+      );
+    }
+    return NextResponse.json(
+      { error: error?.message || "Internal server error" },
+      { status: 500 }
+    );
   }
 }

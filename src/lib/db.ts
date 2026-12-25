@@ -33,8 +33,13 @@ const globalForPrisma = global as typeof globalThis & {
   prisma?: PrismaClient;
 };
 
+const cachedPrisma = globalForPrisma.prisma;
+const isStaleClient =
+  !!cachedPrisma &&
+  (!("company" in cachedPrisma) || !("procurementRequest" in cachedPrisma));
+
 export const prisma =
-  globalForPrisma.prisma ?? new PrismaClient({ adapter });
+  cachedPrisma && !isStaleClient ? cachedPrisma : new PrismaClient({ adapter });
 
 if (process.env.NODE_ENV !== "production") {
   globalForPrisma.prisma = prisma;

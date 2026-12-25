@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import { useRouter } from "next/navigation";
 
 interface User {
   id: string;
@@ -22,6 +23,7 @@ interface Project {
 }
 
 export default function AdminDashboard({ currentUserRole }: { currentUserRole: string }) {
+  const router = useRouter();
   const [users, setUsers] = useState<User[]>([]);
   const [projectsList, setProjectsList] = useState<Project[]>([]);
   const [loading, setLoading] = useState(true);
@@ -41,10 +43,12 @@ export default function AdminDashboard({ currentUserRole }: { currentUserRole: s
   const [isActive, setIsActive] = useState(true);
   const [assignedProjectIds, setAssignedProjectIds] = useState<string[]>([]);
   const [error, setError] = useState("");
+  const [actionMessage, setActionMessage] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [deletingUserId, setDeletingUserId] = useState<string | null>(null);
 
   const loadUsers = () => {
     setLoading(true);
-    fetch("/api/admin/users")
+    fetch("/api/admin/users", { cache: "no-store" })
       .then((res) => res.json())
       .then((data) => {
         if (data.users) {
@@ -137,6 +141,7 @@ export default function AdminDashboard({ currentUserRole }: { currentUserRole: s
           setUsers([data.user, ...users]);
         }
         setIsModalOpen(false);
+        router.refresh();
       } else {
         setError(data.error || "Failed to save user profile.");
       }
@@ -156,12 +161,49 @@ export default function AdminDashboard({ currentUserRole }: { currentUserRole: s
     }
   };
 
-  // Helper check to show assignment selector
+  const handleDeleteUser = async (user: User) => {
+    const confirmed = window.confirm(
+      `Remove user "${user.firstName} ${user.lastName}" (${user.email})?\n\nThis action cannot be undone.`
+    );
+    if (!confirmed) return;
+
+    setDeletingUserId(user.id);
+    setActionMessage(null);
+    try {
+      const res = await fetch(`/api/admin/users/${user.id}`, {
+        method: "DELETE",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setUsers((prev) => prev.filter((u) => u.id !== user.id));
+        setActionMessage({
+          type: "ok",
+          text: `Removed user ${user.firstName} ${user.lastName} (${user.email}).`,
+        });
+        router.refresh();
+      } else {
+        setActionMessage({
+          type: "err",
+          text: data.error || "Failed to remove user.",
+        });
+      }
+    } catch (err) {
+      console.error(err);
+      setActionMessage({
+        type: "err",
+        text: "An unexpected network error occurred while removing the user.",
+      });
+    } finally {
+      setDeletingUserId(null);
+    }
+  };
+
+  // Show project assignment selector for all project-scoped roles
   const showProjectSelector =
-    role === "PROJECT_MANAGER" ||
-    role === "CONSTRUCTION_ENGINEER" ||
-    role === "OFFICE_ENGINEER" ||
-    role === "SITE_ENGINEER";
+    role !== "GENERAL_MANAGER" &&
+    role !== "DEPUTY_GENERAL_MANAGER" &&
+    role !== "VP_OF_CONSTRUCTION" &&
+    role !== "SYSTEM_ADMIN";
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "24px" }}>
@@ -183,6 +225,22 @@ export default function AdminDashboard({ currentUserRole }: { currentUserRole: s
       </div>
 
       {/* Users table */}
+      {actionMessage && (
+        <div
+          style={{
+            padding: "10px 14px",
+            borderRadius: "var(--radius-sm)",
+            fontSize: "13px",
+            fontWeight: 600,
+            border: `1px solid ${actionMessage.type === "ok" ? "var(--success)" : "var(--error)"}`,
+            backgroundColor: actionMessage.type === "ok" ? "rgba(34,197,94,0.1)" : "rgba(239,68,68,0.1)",
+            color: actionMessage.type === "ok" ? "var(--success)" : "var(--error)",
+          }}
+        >
+          {actionMessage.text}
+        </div>
+      )}
+
       <div className="glass-panel" style={{ padding: "24px", overflowX: "auto" }}>
         {loading ? (
           <div style={{ color: "var(--text-secondary)", fontSize: "14px", textAlign: "center", padding: "20px" }}>Loading system users...</div>
@@ -244,14 +302,29 @@ export default function AdminDashboard({ currentUserRole }: { currentUserRole: s
                     <td style={{ padding: "12px 10px", color: "var(--text-muted)", fontSize: "12px" }}>
                       {new Date(u.createdAt).toLocaleDateString()}
                     </td>
-                    <td style={{ padding: "12px 10px", textAlign: "right" }}>
-                      <button
-                        onClick={() => handleOpenEditModal(u)}
-                        className="btn btn-secondary"
-                        style={{ padding: "4px 8px", fontSize: "11px" }}
-                      >
-                        ✏️ Edit
-                      </button>
+                    <td style={{ padding: "12px 10px", textAlign: "right", whiteSpace: "nowrap" }}>
+                      <div style={{ display: "inline-flex", gap: "6px" }}>
+                        <button
+                          onClick={() => handleOpenEditModal(u)}
+                          className="btn btn-secondary"
+                          style={{ padding: "4px 8px", fontSize: "11px" }}
+                        >
+                          ✏️ Edit
+                        </button>
+                        <button
+                          onClick={() => handleDeleteUser(u)}
+                          disabled={deletingUserId === u.id}
+                          className="btn btn-secondary"
+                          style={{
+                            padding: "4px 8px",
+                            fontSize: "11px",
+                            color: "var(--error)",
+                            borderColor: "rgba(239,68,68,0.4)",
+                          }}
+                        >
+                          {deletingUserId === u.id ? "Removing..." : "🗑️ Remove"}
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 );
@@ -306,14 +379,29 @@ export default function AdminDashboard({ currentUserRole }: { currentUserRole: s
                 <div>
                   <label style={{ display: "block", fontSize: "11px", fontWeight: 600, color: "var(--text-secondary)", marginBottom: "4px" }}>Access Control Role *</label>
                   <select style={{ width: "100%", padding: "8px", background: "var(--bg-base)", border: "1px solid var(--border)", color: "var(--text-primary)" }} value={role} onChange={(e) => setRole(e.target.value)}>
-                    <option value="GENERAL_MANAGER">General Manager</option>
-                    <option value="DEPUTY_GENERAL_MANAGER">Deputy General Manager</option>
-                    <option value="VP_OF_CONSTRUCTION">VP of Construction</option>
-                    <option value="PROJECT_MANAGER">Project Manager</option>
-                    <option value="CONSTRUCTION_ENGINEER">Construction Engineer</option>
-                    <option value="OFFICE_ENGINEER">Office Engineer</option>
-                    <option value="SITE_ENGINEER">Site Engineer</option>
-                    <option value="SYSTEM_ADMIN">System Admin</option>
+                    <optgroup label="Executive / Head Office">
+                      <option value="GENERAL_MANAGER">General Manager</option>
+                      <option value="DEPUTY_GENERAL_MANAGER">Deputy General Manager</option>
+                      <option value="VP_OF_CONSTRUCTION">VP of Construction</option>
+                      <option value="CONSTRUCTION_DEPARTMENT_HEAD">Construction Department Head</option>
+                      <option value="PROJECT_COORDINATION">Project Coordination</option>
+                      <option value="PLANNING_MONITORING_DIVISION">Planning and Monitoring Division</option>
+                      <option value="CONTRACT_ADMINISTRATION_HEAD">Contract Administration Head</option>
+                    </optgroup>
+                    <optgroup label="Project Office">
+                      <option value="PROJECT_MANAGER">Project Manager</option>
+                      <option value="PROJECT_OFFICE_HEAD">Project Office Head</option>
+                      <option value="PROJECT_CONSTRUCTION_HEAD">Project Construction Head</option>
+                      <option value="CONSTRUCTION_ENGINEER">Construction Engineer</option>
+                      <option value="OFFICE_ENGINEER">Office Engineer</option>
+                      <option value="SITE_ENGINEER">Site Engineer</option>
+                      <option value="FOREMAN">Foreman</option>
+                      <option value="DATA_COLLECTOR">Data Collector</option>
+                      <option value="DATA_ENCODER">Data Encoder</option>
+                    </optgroup>
+                    <optgroup label="System">
+                      <option value="SYSTEM_ADMIN">System Admin</option>
+                    </optgroup>
                   </select>
                 </div>
                 <div>

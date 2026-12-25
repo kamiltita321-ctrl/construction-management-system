@@ -1,6 +1,8 @@
 import { requireAuth, buildProjectScopeWhere, buildChildProjectScopeWhere } from "@/lib/auth-server";
 import { prisma } from "@/lib/db";
 import { Role } from "@prisma/client";
+
+export const dynamic = "force-dynamic";
 import TasksDashboard from "./TasksDashboard";
 
 export default async function TasksPage() {

@@ -238,6 +238,32 @@ export default function ProjectWorkspace({
     }
   }, [activeTab, dailySubTab, project.id]);
 
+  // Auto-load fresh user list whenever Head Office opens the Team tab
+  const loadTeamUsers = async () => {
+    setTeamLoading(true);
+    try {
+      const res = await fetch(`/api/projects/${project.id}/team`, { cache: "no-store" });
+      if (res.ok) {
+        const d = await res.json();
+        setAllUsers(d.users || []);
+      }
+    } catch (err) {
+      console.error("Error fetching team users:", err);
+    } finally {
+      setTeamLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === "crew" && currentUser.role !== "PROJECT_MANAGER" && (
+      currentUser.role === "GENERAL_MANAGER" ||
+      currentUser.role === "DEPUTY_GENERAL_MANAGER" ||
+      currentUser.role === "VP_OF_CONSTRUCTION"
+    )) {
+      loadTeamUsers();
+    }
+  }, [activeTab, project.id, currentUser.role]);
+
   const isOE = currentUser.role === "OFFICE_ENGINEER";
   const isCE = currentUser.role === "CONSTRUCTION_ENGINEER";
   const isSE = currentUser.role === "SITE_ENGINEER";
@@ -1257,16 +1283,8 @@ export default function ProjectWorkspace({
                   style={{ flex: 1, padding: "8px 12px", fontSize: "13px" }}
                 />
                 <button
-                  onClick={async () => {
-                    if (allUsers.length > 0) return;
-                    setTeamLoading(true);
-                    const res = await fetch(`/api/projects/${project.id}/team`);
-                    if (res.ok) {
-                      const d = await res.json();
-                      setAllUsers(d.users);
-                    }
-                    setTeamLoading(false);
-                  }}
+                  onClick={loadTeamUsers}
+                  disabled={teamLoading}
                   className="btn btn-secondary"
                   style={{ fontSize: "12px", padding: "8px 16px" }}
                 >

@@ -4,6 +4,8 @@ import { hashPassword } from "@/lib/auth-utils";
 import { verifyApiAuth } from "@/lib/auth-server";
 import { Role } from "@prisma/client";
 
+export const dynamic = "force-dynamic";
+
 // POST /api/admin/users - Create new user (Admin only)
 export async function POST(req: NextRequest) {
   try {

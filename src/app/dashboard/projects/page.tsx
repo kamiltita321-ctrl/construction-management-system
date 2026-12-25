@@ -4,6 +4,8 @@ import { Role, ProjectStatus } from "@prisma/client";
 import Link from "next/link";
 import AddProjectForm from "./AddProjectForm";
 
+export const dynamic = "force-dynamic";
+
 export default async function ProjectsPage() {
   const session = await requireAuth();
   const { role, userId } = session;
